@@ -30,12 +30,12 @@ OUT = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
 BROWSERS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
 
-def shot(chrome: str, url: str, out: Path, height: int) -> None:
+def shot(chrome: str, url: str, out: Path, height: int, width: int = 1440) -> None:
     with tempfile.TemporaryDirectory() as profile:
         subprocess.run([
             chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
             "--no-default-browser-check", "--disable-extensions", f"--user-data-dir={profile}",
-            f"--window-size=1440,{height}", "--force-device-scale-factor=1",
+            f"--window-size={width},{height}", "--force-device-scale-factor=1",
             "--virtual-time-budget=10000", f"--screenshot={out}", url,
         ], check=True, capture_output=True, timeout=120)
     print(f"  {out.name}")
@@ -81,22 +81,23 @@ def main() -> None:
         graph = ("?" + "&".join(["node=acc395", "color=is_fraud", "nodes=data/transactions/accounts.csv",
                                  "node_id=account_id"]))
         pages = [
-            ("hub", hub_base, "", "#/hub", 820),
-            ("runs", base, "", "#/runs", 820),
-            ("run-overview", base, "", f"#/run/{ids['e2']}/overview", 1100),
-            ("metrics-pivot", base, "", f"#/run/{ids['e2']}/metrics", 1150),
-            ("metrics-curves", base, "", f"#/run/{ids['e1']}/metrics", 1700),
-            ("compare", base, "", f"#/compare/{ids['e1']},{ids['e2']}", 1200),
-            ("data-columns", base, "", f"#/data/{data('data/tables/train_labels.jsonl')}/columns", 1100),
-            ("data-audit", base, "", f"#/data/{data('data/tables/train_labels.jsonl')}/audit", 950),
-            ("data-graph", base, graph, f"#/data/{data('data/transactions/transfers.csv')}/graph", 1650),
-            ("docs", base, "", "#/docs/experiments/E1_lr_sweep", 900),
-            ("runs-dark", base, "?theme=dark", "#/runs", 820),
-            ("data-graph-dark", base, graph + "&theme=dark", f"#/data/{data('data/transactions/transfers.csv')}/graph", 1650),
+            ("hub", hub_base, "", "#/hub", 460, 1440),
+            ("hub-dark", hub_base, "?theme=dark", "#/hub", 460, 1440),
+            ("runs", base, "", "#/runs", 480, 1600),
+            ("run-overview", base, "", f"#/run/{ids['e2']}/overview", 1040, 1440),
+            ("metrics-pivot", base, "", f"#/run/{ids['e2']}/metrics", 1120, 1440),
+            ("metrics-curves", base, "", f"#/run/{ids['e1']}/metrics", 1680, 1440),
+            ("compare", base, "", f"#/compare/{ids['e1']},{ids['e2']}", 1200, 1440),
+            ("data-columns", base, "", f"#/data/{data('data/tables/train_labels.jsonl')}/columns", 980, 1440),
+            ("data-audit", base, "", f"#/data/{data('data/tables/train_labels.jsonl')}/audit", 500, 1440),
+            ("data-graph", base, graph, f"#/data/{data('data/transactions/transfers.csv')}/graph", 1620, 1440),
+            ("docs", base, "", "#/docs/experiments/E1_lr_sweep", 460, 1440),
+            ("runs-dark", base, "?theme=dark", "#/runs", 480, 1600),
+            ("data-graph-dark", base, graph + "&theme=dark", f"#/data/{data('data/transactions/transfers.csv')}/graph", 1620, 1440),
         ]
         print(f"writing {OUT}")
-        for name, root_url, query, frag, h in pages:
-            shot(chrome, root_url + query + frag, OUT / f"{name}.png", h)
+        for name, root_url, query, frag, h, w in pages:
+            shot(chrome, root_url + query + frag, OUT / f"{name}.png", h, w)
         server.shutdown()
         hub_srv.shutdown()
 

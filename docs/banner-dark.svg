@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 260" width="960" height="260" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="960" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="55%" stop-color="#111822"/>
+      <stop offset="100%" stop-color="#0f1b2d"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="78%" cy="48%" r="44%">
+      <stop offset="0%" stop-color="#3987e5" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#3987e5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="curveFill" x1="0" y1="68" x2="0" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3987e5" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#3987e5" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="iconBg" x1="0" y1="0" x2="88" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1b2432"/>
+      <stop offset="100%" stop-color="#121822"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#64748b" fill-opacity="0.20"/>
+    </pattern>
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+    <clipPath id="cardClip">
+      <rect x="1" y="1" width="958" height="258" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <rect x="0" y="0" width="960" height="260" fill="url(#bg)"/>
+    <rect x="0" y="0" width="960" height="260" fill="url(#dots)"/>
+    <rect x="0" y="0" width="960" height="260" fill="url(#glow)"/>
+
+    <!-- Right-side stylized experiment curve card -->
+    <g transform="translate(594, 42)" filter="url(#cardShadow)">
+      <rect width="318" height="176" rx="14" fill="#141b26" fill-opacity="0.92" stroke="#253244" stroke-width="1"/>
+      <!-- Mini header -->
+      <text x="18" y="28" fill="#8b9bb0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" letter-spacing="0.4">VAL_ACC · SWEEP</text>
+      <!-- Shipped badge -->
+      <rect x="220" y="13" width="82" height="22" rx="11" fill="#172d4a" stroke="#2a558c" stroke-width="1"/>
+      <text x="261" y="28" text-anchor="middle" fill="#6ab0ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">+0.016</text>
+
+      <!-- Subtle grid lines -->
+      <line x1="18" y1="62" x2="300" y2="62" stroke="#1f2a3a" stroke-width="1"/>
+      <line x1="18" y1="96" x2="300" y2="96" stroke="#1f2a3a" stroke-width="1"/>
+      <line x1="18" y1="130" x2="300" y2="130" stroke="#1f2a3a" stroke-width="1"/>
+      <line x1="18" y1="154" x2="300" y2="154" stroke="#29374b" stroke-width="1"/>
+
+      <!-- Baseline dashed curve -->
+      <path d="M 18 148 C 66 132, 114 114, 166 105 C 218 96, 258 93, 300 91" stroke="#64748b" stroke-width="1.8" stroke-dasharray="4 4" fill="none"/>
+
+      <!-- Main run curve fill & stroke -->
+      <path d="M 18 148 C 60 120, 102 88, 158 72 C 210 58, 255 54, 300 51 L 300 154 L 18 154 Z" fill="url(#curveFill)"/>
+      <path d="M 18 148 C 60 120, 102 88, 158 72 C 210 58, 255 54, 300 51" stroke="#3987e5" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+
+      <!-- Highlight points -->
+      <circle cx="300" cy="51" r="7" fill="#3987e5" fill-opacity="0.28"/>
+      <circle cx="300" cy="51" r="3.5" fill="#6ab0ff" stroke="#141b26" stroke-width="1.5"/>
+      <circle cx="300" cy="91" r="3" fill="#64748b" stroke="#141b26" stroke-width="1.5"/>
+
+      <!-- Footer metadata strip -->
+      <text x="18" y="169" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">runs/augment_ablation</text>
+      <text x="300" y="169" text-anchor="end" fill="#4ade80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="600">0.921</text>
+    </g>
+
+    <!-- Left Brand Lockup -->
+    <g transform="translate(52, 50)">
+      <!-- Large Icon Badge (88x88) -->
+      <g filter="url(#cardShadow)">
+        <rect x="0" y="4" width="88" height="88" rx="20" fill="url(#iconBg)" stroke="#2b3a4f" stroke-width="1.2"/>
+        <!-- Scaled evida mark (32x32 -> 65.6x65.6 centered inside 88x88) -->
+        <g transform="translate(11.2, 15.2) scale(2.05)">
+          <path d="M5 6.5H27L24 11.2H5V6.5Z" fill="#ffffff"/>
+          <path d="M5 13.65H22.2L19.2 18.35H5V13.65Z" fill="#3987e5"/>
+          <path d="M5 20.8H27L24 25.5H5V20.8Z" fill="#ffffff"/>
+        </g>
+      </g>
+
+      <!-- Wordmark -->
+      <text x="112" y="72" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="68" font-weight="800" letter-spacing="-2.5">evida</text>
+
+      <!-- Tagline -->
+      <text x="2" y="128" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="18.5" font-weight="500">File-based research &amp; experiment tracking</text>
+
+      <!-- Capability pills -->
+      <g transform="translate(0, 146)">
+        <rect x="0" y="0" width="156" height="28" rx="14" fill="#161f2d" stroke="#283548" stroke-width="1"/>
+        <circle cx="16" cy="14" r="3.5" fill="#3987e5"/>
+        <text x="28" y="18.5" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Zero Dependencies</text>
+
+        <rect x="166" y="0" width="136" height="28" rx="14" fill="#161f2d" stroke="#283548" stroke-width="1"/>
+        <circle cx="182" cy="14" r="3.5" fill="#4ade80"/>
+        <text x="194" y="18.5" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Offline Browser</text>
+
+        <rect x="312" y="0" width="112" height="28" rx="14" fill="#161f2d" stroke="#283548" stroke-width="1"/>
+        <circle cx="328" cy="14" r="3.5" fill="#a78bfa"/>
+        <text x="340" y="18.5" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Hub &amp; MCP</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- Crisp outer border -->
+  <rect x="1" y="1" width="958" height="258" rx="18" stroke="#253244" stroke-width="1.5"/>
+</svg>

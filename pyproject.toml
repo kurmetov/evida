@@ -3,8 +3,34 @@ name = "evida"
 version = "0.2.0"
 description = "File-based research & experiment tracking with a local offline browser. Zero dependencies."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = []
+keywords = [
+    "experiment-tracking",
+    "machine-learning",
+    "mlops",
+    "research",
+    "mcp",
+    "dataset-audit",
+    "zero-dependencies",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/kurmetov/evida"
+Repository = "https://github.com/kurmetov/evida"
+Issues = "https://github.com/kurmetov/evida/issues"
 
 [project.scripts]
 evida = "evida.cli:main"
