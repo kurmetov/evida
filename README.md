@@ -1,15 +1,18 @@
-<h1>
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-    <img src="docs/logo.svg" alt="evida" width="44" height="44" align="absmiddle">
+    <img src="docs/logo.svg" alt="evida" width="128" height="128">
   </picture>
-  &nbsp;evida
-</h1>
+</p>
 
-[![CI](https://github.com/kurmetov/evida/actions/workflows/ci.yml/badge.svg)](https://github.com/kurmetov/evida/actions/workflows/ci.yml)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
+<h1 align="center">evida</h1>
+
+<p align="center">
+  <a href="https://github.com/kurmetov/evida/actions/workflows/ci.yml"><img src="https://github.com/kurmetov/evida/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python 3.11+"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="Zero Dependencies"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="License: MIT"></a>
+</p>
 
 File-based research & experiment tracking with a local offline browser. No database, no
 server to keep running, no dependencies beyond the Python standard library.
