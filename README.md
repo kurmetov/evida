@@ -1,138 +1,146 @@
-# runboard
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo.svg" alt="evida" width="28" height="28" align="absmiddle">
+  </picture>
+  evida
+</h1>
 
-File-based experiment tracking and a local, MLflow-like browser. No database, no
+File-based research & experiment tracking with a local offline browser. No database, no
 server to keep running, no dependencies beyond the Python standard library.
 
-- **Tracking:** `Run` writes one plain directory per run (config, git state, code
-  snapshot, metrics). The files are the storage, so runs can be diffed, synced with
-  `rsync` and kept in git next to the code.
-- **Browser:** `runboard` serves a single page over those directories: runs by
-  experiment, parameters, metric pivots with heatmaps, step curves, run comparison,
-  and your markdown docs. A run is shown **next to the doc section that
-  pre-registered it** (see below).
-- **Data:** tables (CSV, JSON, Parquet, …) with column statistics, and graphs
-  (edge lists, GraphML, GEXF, GML, node-link JSON, MatrixMarket, `edge_index` NPZ)
-  with degree statistics and an interactive ego-network view.
+- **Tracking:** `Run` writes one directory per run grouped by experiment (`runs/<experiment>/<run_id>/`) with config, git state (excluding `runs/` and `dirty_ignore`), economical untracked-only code snapshots, metrics, optional system VRAM/RAM (`log_sys()`), and scientific verdict / baseline links. Zero-friction CLI: `evida wrap` and `evida record`.
+- **Browser:** `evida` serves a local offline UI (no external CDN, XSS-safe Markdown, CSRF-protected POSTs) with sortable/filterable summary metrics and deltas, live streaming for running jobs (`metrics.jsonl` + `stdout.log`), pivot heatmaps (`last` / `max` / `min` step aggregation), run comparison with 95% CI and per-class/confusion-matrix diffs, and nested markdown docs (`docs/experiments/*.md`).
+- **Data:** tables (CSV, JSON, Parquet, …) with column statistics and **Dataset Hygiene Audit** (exact/text duplicates, label conflicts, invisible/bidi Unicode & LLM special tokens, two-table leakage & distribution shift), plus graphs (edge lists, GraphML, GEXF, GML, node-link JSON, MatrixMarket, `edge_index` NPZ) with interactive ego networks.
+- **Hub & MCP:** one `evida hub` home screen across all your research repos (cards with live `running` status, best metric, verdicts, cross-project search) + zero-dependency stdio `evida mcp` server for AI agents.
 
-![Runs](docs/screenshots/runs.png)
+![Research Hub](docs/screenshots/hub.png)
 
 | | |
 |---|---|
-| ![Metric pivot](docs/screenshots/metrics-pivot.png) | ![Training curves](docs/screenshots/metrics-curves.png) |
-| ![Pre-registration next to the run](docs/screenshots/run-overview.png) | ![Compare runs](docs/screenshots/compare.png) |
-| ![Graph dataset: fraud ring highlighted by a node attribute](docs/screenshots/data-graph.png) | ![Table dataset: column statistics](docs/screenshots/data-columns.png) |
-| ![Dark theme](docs/screenshots/runs-dark.png) | ![Docs](docs/screenshots/docs.png) |
+| ![Runs](docs/screenshots/runs.png) | ![Compare runs](docs/screenshots/compare.png) |
+| ![Metric pivot](docs/screenshots/metrics-pivot.png) | ![Pre-registration next to the run](docs/screenshots/run-overview.png) |
+| ![Dataset hygiene audit](docs/screenshots/data-audit.png) | ![Graph dataset](docs/screenshots/data-graph.png) |
+| ![Dark theme](docs/screenshots/runs-dark.png) | ![Structured docs/experiments](docs/screenshots/docs.png) |
 
-Screenshots show a synthetic demo project: `uv run python examples/make_demo.py /tmp/demo && runboard -C /tmp/demo`.
-Regenerate them with `uv run python examples/screenshots.py` (needs Chrome or Chromium).
+Regenerate screenshots with `uv run python examples/screenshots.py` (needs Chrome or Chromium).
 
 ## Install
 
 ```bash
-uv add git+https://github.com/kurmetov/runboard      # or: pip install git+https://github.com/kurmetov/runboard
+uv add git+https://github.com/kurmetov/evida      # or: pip install git+https://github.com/kurmetov/evida
 ```
-
-For local development next to your project: `uv add --editable ../runboard`.
 
 ## Track
 
 ```python
-from runboard import Run
+from evida import Run
 
 grid = {"lr": [1e-3, 1e-4], "seeds": [0, 1, 2]}
-with Run("sweep_lr", {"model": "small", "grid": grid}, tags={"step": "S1.2"}) as run:
+with Run("sweep_lr", {"model": "small", "grid": grid}, tags={"step": "S1.2"}, baseline=prev_id) as run:
     for lr in grid["lr"]:
         for seed in grid["seeds"]:
             for step in range(100):
                 run.log({"loss": ...}, lr=lr, seed=seed, step=step)
-    run.finish({"best_loss": ...})
+            run.log_sys(lr=lr, seed=seed)
+    run.finish({"val_acc": 0.912}, verdict="accepted")
 ```
 
-- Runs go to `<git root>/runs/` (override with `root=`).
-- Grid coordinates are passed as keyword context to `log`. The keys of
-  `config["grid"]` (or an explicit `dims=[...]`) become pivot dimensions in the browser.
-- `step` / `epoch` / `global_step` in logged rows turn into curves automatically.
-- An exception inside the `with` block marks the run `failed`. Leaving the block
-  without `finish` marks it `ok`.
-
-## Browse
+Or without touching training code at all:
 
 ```bash
-runboard                # serve on http://127.0.0.1:5050 (project = nearest runboard.toml, else cwd)
-runboard --port 6000 --open
-runboard ls             # recent runs in the terminal
-runboard init           # write a runboard.toml template
+evida wrap --exp baseline --tag step=E1 -- python train.py --lr 3e-4
+evida record --exp external_eval -m bal_acc=0.842 -m lb=0.831 --baseline <id> --verdict accepted
 ```
 
-## Data
+- Runs go to `$EVIDA_ROOT` if set, else `<git root>/runs/<experiment>/<run_id>/` (legacy flat `runs/<run_id>/` is still read seamlessly).
+- `snapshot="untracked"` (default) archives only untracked source files since `git.diff` already records tracked edits. Pass `snapshot="all"` or `snapshot=False` to override.
+- `require_clean=True` aborts before starting if the git tree is dirty (excluding `runs/` and `dirty_ignore`).
+- `Run.finalize(run_dir, status="partial")` or `evida close <run_id>` cleanly closes an interrupted run.
 
-The **Data** tab lists files under `datasets` folders (default `data/`) and in every run's `artifacts/`.
+## Agent-friendly CLI
 
-| Kind | Formats | Needs |
-|---|---|---|
-| Tables | CSV / TSV, JSON (records, columns), JSONL; also `.gz` | — |
-| Tables | Parquet, Feather / Arrow IPC | `pyarrow` |
-| Arrays | NPY, NPZ | `numpy` |
-| Graphs | GraphML, GEXF, GML, node-link JSON (networkx), whitespace edge lists, MatrixMarket `.mtx` | — |
-| Graphs | any table with `src/dst`, `source/target`, `from/to`, `u/v`, … columns; NPZ with `edge_index` or `row`/`col` | as above |
+All read/write commands accept `--json` (+ `--compact` for single-line token-saving output) and **run selectors** (`latest`, `latest:<exp>`, `best:<metric>`, `min:<metric>`, or any unique prefix/substring):
 
-- **Tables:** paginated preview; per-column type, missing values, unique count,
-  min / mean / median / max / std and a histogram or top values (first 200k rows).
-- **Graphs:** node / edge counts, connected components, density, reciprocity,
-  duplicate edges, self-loops, a log-binned degree histogram, and an ego network
-  around any node (click a node to re-center). Nodes can be colored by an attribute,
-  including one joined from a node table in the same folder (e.g. `users.csv` by `user_id`).
-  The view is shareable: `?node=acc7&color=is_fraud&nodes=data/accounts.csv&node_id=account_id`.
-- **Never loaded:** pickle-based files (`.pkl`, `.pt`, `.pth`, `.joblib`), because
-  unpickling executes arbitrary code.
+```bash
+evida                                                    # serve on http://127.0.0.1:5050
+evida brief --json --compact                             # 1-call context: best, active, recent, closed/rejected directions
+evida find-dup --exp sweep --config lr=3e-4 --json       # check if a config was already tried (or --exact hash)
+evida ls --config aug=mixup --q lora --fields run_id,verdict,summary.val_acc --json --compact
+evida show latest --metrics-tail 20 --log --json         # bounded metrics tail + log
+evida best --metric val_acc -n 5 --json                  # leaderboard (--min for loss)
+evida diff best:val_acc latest --json                    # config, scalars, delta, 95% CI, vector/matrix diff
+evida prereg E4 --title "LoRA r=16" --hypothesis "..."   # create docs/experiments/E4_....md
+evida link latest E4 --result "val_acc=0.921 (+0.016)"   # attach run_id & result to prereg doc
+evida verdict latest accepted --note "ships"             # set scientific verdict / baseline / note
+evida close latest --status partial                      # finalize an interrupted run
+evida reindex                                            # rebuild registry.jsonl strictly from existing runs
+evida archive <ref>                                      # move run to aside/ and clean registry.jsonl
+evida audit                                              # provenance audit (prereg citations vs runs & git)
+evida audit data/train.csv --compare data/ext.csv --json # dataset hygiene & leakage audit
+evida init --skill                                       # write evida.toml and/or .claude/skills/evida/SKILL.md
+```
 
-## Configure: `runboard.toml` (all keys optional)
+## Multi-project Research Hub & MCP
+
+Browse all your research repositories from one home screen (cards with live `running` status, best metric, verdicts, and cross-project search across runs, configs, notes, and docs):
+
+```bash
+evida hub scan ~/dev ~/study      # register parent folders to auto-discover projects
+evida hub add /path/to/project    # register a single project (also done automatically by `evida init`)
+evida hub                         # serve the Hub home screen on http://127.0.0.1:5050
+evida hub ls --json               # list all researches & running jobs in terminal
+evida hub search "focal" --json   # search across all projects' runs and docs
+```
+
+Connect any MCP-compatible agent (Claude Code, Antigravity, Cursor) to query all registered researches cross-project via zero-dependency stdio JSON-RPC:
+
+```json
+{
+  "mcpServers": {
+    "evida": { "command": "evida", "args": ["mcp"] }
+  }
+}
+```
+
+## Configure: `evida.toml` (all keys optional)
 
 ```toml
 title = "my project"
 lang = "en"                          # "en" | "ru"
 runs = "runs"
-docs = "docs"                        # markdown shown in the Docs tab ("" to disable)
-doc_order = ["plan", "experiments", "journal"]
-prereg = ["docs/experiments.md"]     # default: all docs/*.md
+docs = "docs"                        # supports nested folders (e.g. docs/experiments/*.md)
+doc_order = ["plan", "experiments"]
+prereg = ["docs/experiments"]        # directory (one .md per experiment) or file(s)
 prereg_tag = "step"
-datasets = ["data"]                  # folders shown in the Data tab (run artifacts are always included)
+summary_cols = ["bal_acc", "lb"]     # columns in Runs table & `evida ls`
+dirty_ignore = ["docs/", "thesis/"]  # paths excluded from git_dirty & git.diff
+running_window_s = 600               # fallback timeout when PID check is unavailable (remote host)
+datasets = ["data"]
 
-[sync]                               # adds a button that runs this command in the project root
+[sync]
 label = "Pull from server"
 command = "rsync -az server:project/runs/ runs/"
 ```
-
-### Pre-registration
-
-The Overview tab shows the `## ...` section of your docs that belongs to the run:
-first a section whose text contains the run id; otherwise a section whose heading
-starts with the run's tag value (`## S1.2 ...` for `tags={"step": "S1.2"}`). Write
-the question and prediction there before running, and paste the run id there
-afterwards. The browser then shows prediction and result side by side.
 
 ## Run directory format (version 1)
 
 ```
 runs/
-  registry.jsonl                 one JSON line per finished run
-  <YYYYmmdd-HHMMSS>_<experiment>/
-    config.json                  the config passed to Run
-    meta.json                    format, experiment, tags, dims, started_at, git_commit,
-                                 git_dirty, git_untracked, argv, python, platform, host, packages
-    git.diff                     `git diff HEAD` if tracked files changed
-    code_snapshot.tar.gz         when dirty: every file git would track (≤ 1 MiB each,
-                                 ≤ 50 MiB total), excluding the runs dir
-    metrics.jsonl                one object per `log` call (+ "_t": seconds since start)
-    summary.json                 {"status": "ok"|"failed", "elapsed_s": ..., ...}
-    artifacts/                   your large outputs (git-ignore them)
+  registry.jsonl                         flock-protected index read by Board (rebuild with `evida reindex`)
+  <experiment>/
+    <YYYYmmdd-HHMMSS>_<experiment>/
+      config.json                        the config passed to Run
+      meta.json                          format, experiment, tags, dims, context_keys, pid, baseline,
+                                         verdict, note, started_at, git_commit, git_dirty, argv, host, packages
+      git.diff                           `git diff HEAD` excluding runs/ and dirty_ignore
+      code_snapshot.tar.gz               untracked non-ignored files by default (≤ 1 MiB each, ≤ 50 MiB total)
+      metrics.jsonl                      one object per `log` / `log_sys` call (+ "_t": seconds since start)
+      stdout.log                         captured output from `evida wrap`
+      summary.json                       {"status": "ok"|"failed"|"partial", "elapsed_s": ..., ...}
+      artifacts/                         your large outputs (git-ignore `runs/**/artifacts/`)
 ```
-
-A run without `summary.json` is shown as *running* while its files keep changing,
-and as *incomplete* after 10 minutes of silence.
 
 ## Security
 
-The server binds to `127.0.0.1` by default and serves only files inside run
-directories, `docs/` and the configured `datasets` folders. The sync button runs **only** the command written in
-`runboard.toml`. Do not expose the server on a public interface.
+The server binds to `127.0.0.1` by default, serves only files inside run directories, `docs/`, and configured `datasets` folders, never unpickles `.pkl`/`.pt`/`.joblib`, rejects XML entity declarations in GraphML/GEXF, escapes all raw HTML in Markdown, and requires `X-Evida: 1` (+ same-origin check) on all `POST` requests. Do not expose the server on a public interface.

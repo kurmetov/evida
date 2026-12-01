@@ -1,11 +1,11 @@
-"""Generate a self-contained demo project for runboard (all data is synthetic).
+"""Generate a self-contained demo project for evida (all data is synthetic).
 
-    uv run python examples/make_demo.py /tmp/runboard-demo
-    uv run runboard -C /tmp/runboard-demo
+    uv run python examples/make_demo.py /tmp/evida-demo
+    uv run evida -C /tmp/evida-demo
 
-Creates a git repo with runboard.toml, docs with pre-registered experiments, a few
-tracked runs (a learning-rate sweep with curves, a grid ablation, a failed run, one
-still running) and datasets in several formats, including graphs.
+Creates a git repo with evida.toml, structured docs/experiments/*.md pre-registrations,
+tracked runs (learning-rate sweep with curves, ablation with baseline/delta/verdict & per-class
+metrics, failed run, live running run) and datasets (tables + graphs).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from runboard import Run
+from evida import Run
 
 TOML = """\
 title = "vision-baselines (demo)"
@@ -25,7 +25,9 @@ lang = "en"
 runs = "runs"
 docs = "docs"
 doc_order = ["plan", "experiments"]
-prereg = ["docs/experiments.md"]
+prereg = ["docs/experiments"]
+summary_cols = ["val_acc", "test_acc", "macro_f1"]
+dirty_ignore = ["docs/"]
 datasets = ["data"]
 
 [sync]
@@ -41,17 +43,13 @@ compute budget on a CIFAR-sized benchmark?
 
 | ID | Question | Status |
 |---|---|---|
-| E1 | Learning rate × optimizer sweep | done |
-| E2 | Model size × augmentation ablation | done |
+| E1 | Learning rate × optimizer sweep | done (accepted) |
+| E2 | Model size × augmentation ablation | done (shipped) |
 | E3 | Large-batch training | failed (OOM), to be retried |
 """
 
-EXPERIMENTS = """\
-# Experiment registry
-
-Each section is written **before** the run (question, prediction) and completed after.
-
-## E1 · Learning rate × optimizer sweep
+EXP_E1 = """\
+# E1 · Learning rate × optimizer sweep
 
 **Prediction.** Adam peaks at lr=3e-4 (val acc ≈ 0.90); SGD needs a larger lr and ends ≈ 0.02 lower.
 
@@ -60,16 +58,20 @@ Each section is written **before** the run (question, prediction) and completed 
 **Run:** {e1}
 
 **Result.** Adam 3e-4 is best (see Metrics → pivot). Prediction confirmed.
+"""
 
-## E2 · Model size × augmentation ablation
+EXP_E2 = """\
+# E2 · Model size × augmentation ablation
 
 **Prediction.** Mixup helps the large model most (+1–2 pp); the small model gains little.
 
 **Run:** {e2}
 
 **Result.** See the pivot: model × augment, mean ± std over 3 seeds.
+"""
 
-## E3 · Large-batch training
+EXP_E3 = """\
+# E3 · Large-batch training
 
 **Prediction.** Batch 4096 with linear lr scaling matches batch 256 within 0.5 pp.
 
@@ -102,9 +104,9 @@ def write_datasets(root: Path, rng: random.Random) -> None:
             for v in ring:
                 if u != v and rng.random() < 0.45:
                     f.write(f"acc{u},acc{v},{round(900 * rng.uniform(0.9, 0.99), 2)},{170 + i % 5}\n")
-            for _ in range(2):  # camouflage edges to normal accounts
+            for _ in range(2):
                 f.write(f"acc{u},acc{rng.randrange(390)},{round(rng.lognormvariate(3.5, 0.9), 2)},{rng.randint(0, 180)}\n")
-    # 2. A community graph in GraphML (stochastic block model).
+    # 2. A community graph in GraphML.
     g = d / "graphs"
     g.mkdir()
     sizes, comm = [70, 60, 50, 40], []
@@ -120,7 +122,7 @@ def write_datasets(root: Path, rng: random.Random) -> None:
         '<?xml version="1.0" encoding="UTF-8"?>\n<graphml xmlns="http://graphml.graphdrawing.org/xmlns">\n'
         '<key id="community" for="node" attr.name="community" attr.type="int"/>\n'
         f'<graph edgedefault="undirected">{nodes}{"".join(edges)}</graph></graphml>\n')
-    # 3. The same kind of graph as networkx node-link JSON (a small citation-like DAG).
+    # 3. Citation DAG as node-link JSON.
     papers = [{"id": f"p{i}", "year": 2015 + i // 30, "field": rng.choice(["cv", "nlp", "rl"])} for i in range(150)]
     links = [{"source": f"p{i}", "target": f"p{rng.randrange(i)}"} for i in range(1, 150) for _ in range(rng.randint(1, 3))]
     (g / "citations.json").write_text(json.dumps({"directed": True, "nodes": papers, "links": links}))
@@ -140,12 +142,14 @@ def write_datasets(root: Path, rng: random.Random) -> None:
 def make(root: Path) -> dict[str, str]:
     root.mkdir(parents=True, exist_ok=True)
     rng = random.Random(7)
-    (root / "train.py").write_text("# toy training script for the runboard demo\n")
-    (root / ".gitignore").write_text("runs/*/artifacts/\n")
-    (root / "runboard.toml").write_text(TOML)
-    (root / "docs").mkdir(exist_ok=True)
+    (root / "train.py").write_text("# toy training script for the evida demo\n")
+    (root / ".gitignore").write_text("runs/**/artifacts/\n")
+    (root / "evida.toml").write_text(TOML)
+    (root / "docs" / "experiments").mkdir(parents=True, exist_ok=True)
     (root / "docs" / "plan.md").write_text(PLAN)
-    (root / "docs" / "experiments.md").write_text(EXPERIMENTS.format(e1="(pending)", e2="(pending)", e3="(pending)"))
+    (root / "docs" / "experiments" / "E1_lr_sweep.md").write_text(EXP_E1.format(e1="(pending)"))
+    (root / "docs" / "experiments" / "E2_augment_ablation.md").write_text(EXP_E2.format(e2="(pending)"))
+    (root / "docs" / "experiments" / "E3_large_batch.md").write_text(EXP_E3.format(e3="(pending)"))
     write_datasets(root, rng)
     git(root, "init", "-q")
     git(root, "config", "user.email", "demo@example.com")
@@ -159,7 +163,7 @@ def make(root: Path) -> dict[str, str]:
     best = {("adam", 1e-3): 0.885, ("adam", 3e-4): 0.905, ("adam", 1e-4): 0.872,
             ("sgd", 1e-3): 0.884, ("sgd", 3e-4): 0.861, ("sgd", 1e-4): 0.823}
     with Run("lr_sweep", {"model": "resnet18", "dataset": "cifar10", "steps": 60, "batch_size": 256, "grid": grid},
-             tags={"step": "E1"}, repo=root, snapshot=False) as run:
+             tags={"step": "E1"}, repo=root, snapshot=False, verdict="accepted") as run:
         for opt in grid["optimizer"]:
             for lr in grid["lr"]:
                 for seed in grid["seeds"]:
@@ -169,16 +173,22 @@ def make(root: Path) -> dict[str, str]:
                         loss = 2.3 * math.exp(-step / tau) + (1 - top) * 1.6 + abs(rng.gauss(0, 0.02))
                         run.log({"loss": round(loss, 4), "val_acc": round(acc, 4)}, optimizer=opt, lr=lr, seed=seed, step=step)
                     run.log({"final_val_acc": round(top, 4)}, optimizer=opt, lr=lr, seed=seed)
-        run.finish({"best": {"optimizer": "adam", "lr": 3e-4, "val_acc": 0.905}})
+        run.finish({
+            "val_acc": 0.905,
+            "macro_f1": 0.898,
+            "per_class_recall": {"cat": 0.84, "dog": 0.88, "car": 0.95, "ship": 0.94},
+            "confusion_matrix": [[84, 11, 3, 2], [9, 88, 2, 1], [1, 2, 95, 2], [2, 1, 3, 94]],
+            "best": {"optimizer": "adam", "lr": 3e-4, "val_acc": 0.905},
+        })
     ids["e1"] = run.run_id
 
-    # E2: model × augmentation ablation (final metrics only) + a predictions artifact.
+    # E2: model × augmentation ablation with baseline=E1 and verdict=shipped.
     grid = {"model": ["small", "base", "large"], "augment": ["none", "mixup", "cutmix"], "seeds": [0, 1, 2]}
     base = {"small": 0.842, "base": 0.884, "large": 0.903}
     gain = {"none": {"small": 0, "base": 0, "large": 0}, "mixup": {"small": 0.004, "base": 0.011, "large": 0.018},
             "cutmix": {"small": 0.002, "base": 0.009, "large": 0.013}}
     with Run("augment_ablation", {"dataset": "cifar10", "epochs": 90, "grid": grid}, tags={"step": "E2"},
-             repo=root, snapshot=False) as run:
+             repo=root, snapshot=False, baseline=ids["e1"], verdict="shipped", note="Mixup + large wins") as run:
         for m in grid["model"]:
             for a in grid["augment"]:
                 for seed in grid["seeds"]:
@@ -190,13 +200,20 @@ def make(root: Path) -> dict[str, str]:
             for i in range(300):
                 lab = rng.randrange(10)
                 f.write(f"{i},{lab},{lab if rng.random() < 0.9 else rng.randrange(10)},{round(rng.uniform(0.3, 1), 3)}\n")
-        run.finish({"best": {"model": "large", "augment": "mixup", "test_acc": 0.921}})
+        run.finish({
+            "val_acc": 0.921,
+            "test_acc": 0.921,
+            "macro_f1": 0.916,
+            "per_class_recall": {"cat": 0.89, "dog": 0.91, "car": 0.96, "ship": 0.95},
+            "confusion_matrix": [[89, 7, 2, 2], [6, 91, 2, 1], [1, 1, 96, 2], [1, 1, 3, 95]],
+            "best": {"model": "large", "augment": "mixup", "test_acc": 0.921},
+        })
     ids["e2"] = run.run_id
 
     # E3: a failed large-batch run.
     try:
         with Run("lr_sweep", {"model": "resnet18", "dataset": "cifar10", "batch_size": 4096, "lr": 4.8e-3, "grid": {"seeds": [0]}},
-                 tags={"step": "E3"}, repo=root, snapshot=False) as run:
+                 tags={"step": "E3"}, repo=root, snapshot=False, baseline=ids["e1"], verdict="rejected") as run:
             for step in range(0, 9, 3):
                 run.log({"loss": round(2.3 - 0.05 * step, 4)}, seed=0, step=step)
             raise RuntimeError("CUDA out of memory. Tried to allocate 3.06 GiB")
@@ -210,14 +227,15 @@ def make(root: Path) -> dict[str, str]:
     for step in range(0, 30, 3):
         live.log({"loss": round(4.6 * math.exp(-step / 20) + 0.9, 4)}, model="base", seed=0, step=step)
 
-    (root / "docs" / "experiments.md").write_text(
-        EXPERIMENTS.format(**{k: f"`{v}`" for k, v in ids.items()}))
+    (root / "docs" / "experiments" / "E1_lr_sweep.md").write_text(EXP_E1.format(e1=f"`{ids['e1']}`"))
+    (root / "docs" / "experiments" / "E2_augment_ablation.md").write_text(EXP_E2.format(e2=f"`{ids['e2']}`"))
+    (root / "docs" / "experiments" / "E3_large_batch.md").write_text(EXP_E3.format(e3=f"`{ids['e3']}`"))
     return ids
 
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1] if len(sys.argv) > 1 else "runboard-demo")
+    target = Path(sys.argv[1] if len(sys.argv) > 1 else "evida-demo")
     if target.exists() and any(target.iterdir()):
         raise SystemExit(f"{target} is not empty")
     print(make(target))
-    print(f"now run: runboard -C {target}")
+    print(f"now run: evida -C {target}")

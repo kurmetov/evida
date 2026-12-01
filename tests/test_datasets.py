@@ -1,11 +1,12 @@
+import concurrent.futures
 import gzip
 import json
 
 import pytest
 
-from runboard import datasets as ds
-from runboard.config import load
-from runboard.server import Board
+from evida import datasets as ds
+from evida.board import Board
+from evida.config import load
 
 # Triangle a-b-c plus a pendant d (c->d); node attribute "group".
 EDGES = [("a", "b"), ("b", "c"), ("c", "a"), ("c", "d")]
@@ -74,6 +75,67 @@ def test_graph_formats(board, name, directed):
     assert len(res["sample"]["nodes"]) == 4 and len(res["sample"]["edges"]) == 4
 
 
+def test_undirected_duplicate_edges_count_reversed_pairs(tmp_path):
+    d = tmp_path / "data"
+    d.mkdir()
+    (d / "undir.graphml").write_text(
+        '<?xml version="1.0"?><graphml xmlns="http://graphml.graphdrawing.org/xmlns">'
+        '<graph edgedefault="undirected"><node id="a"/><node id="b"/>'
+        '<edge source="a" target="b"/><edge source="b" target="a"/></graph></graphml>'
+    )
+    res = Board(load(tmp_path)).graph("data/undir.graphml", None, None, 2, 10)
+    assert res["summary"]["duplicate_edges"] == 1
+
+
+def test_malformed_graphs_and_xml_entity_bomb_return_clean_error(tmp_path):
+    d = tmp_path / "data"
+    d.mkdir()
+    (d / "bad.gml").write_text("graph [ node [ id")
+    (d / "bad.graphml").write_text("<graphml><unclosed>")
+    (d / "bomb.graphml").write_text('<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">]><graphml/>')
+    (d / "bad.mtx").write_text("%%MatrixMarket matrix coordinate\n4 4 1\n1\n")
+    b = Board(load(tmp_path))
+    for name in ("bad.gml", "bad.graphml", "bomb.graphml", "bad.mtx"):
+        res = b.graph(f"data/{name}", None, None, 2, 10)
+        assert "error" in res, name
+
+
+def test_thread_safe_concurrent_access(board):
+    def worker(i):
+        assert board.dataset("data/edges.csv", None)["total_rows"] == 4
+        assert board.graph("data/edges.csv", None, "c", 2, 50, "data/nodes.csv", "user_id")["summary"]["nodes"] == 4
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        list(ex.map(worker, range(24)))
+
+
+def test_dataset_hygiene_audit_and_compare(tmp_path):
+    d = tmp_path / "data"
+    d.mkdir()
+    rows_a = [
+        {"text": "hello world", "label": "gpt", "score": 0.9},
+        {"text": "hello world", "label": "gpt", "score": 0.9},          # exact dup
+        {"text": "hello world", "label": "claude", "score": 0.8},       # label conflict
+        {"text": "trojan \u202e hidden\u200b text", "label": "gpt", "score": 0.7},  # bidi + invisible
+        {"text": "prompt <|endoftext|> leak", "label": "llama", "score": 0.6},      # special token
+    ]
+    rows_b = [
+        {"text": "hello world", "label": "gpt", "score": 0.1},          # text leakage + numeric shift
+        {"text": "brand new", "label": "mistral", "score": 0.05},       # unseen label
+    ]
+    (d / "train.jsonl").write_text("\n".join(json.dumps(r) for r in rows_a))
+    (d / "ext.jsonl").write_text("\n".join(json.dumps(r) for r in rows_b))
+    b = Board(load(tmp_path))
+    aud = b.dataset_audit("data/train.jsonl", compare_rel="data/ext.jsonl")
+    assert aud["duplicates"]["exact_rows"] == 1
+    assert aud["duplicates"]["label_conflicts"] == 1
+    assert aud["hygiene"]["totals"]["bidi"] == 1
+    assert aud["hygiene"]["totals"]["invisible"] == 1
+    assert aud["hygiene"]["totals"]["special_tokens"] == 1
+    assert aud["compare"]["text_overlap"]["count"] == 1
+    assert aud["compare"]["columns"]["label"]["unseen_in_a"] == 1
+    assert aud["compare"]["columns"]["score"]["tvd"] > 0.5
+
+
 def test_graph_node_attributes(board):
     for name in ("g.graphml", "g.gexf", "g.gml", "g.json"):
         nodes = board.graph(f"data/{name}", None, None, 2, 100)["sample"]["nodes"]
@@ -84,7 +146,7 @@ def test_graph_node_attributes(board):
 def test_node_table_join(board):
     res = board.graph("data/edges.csv", None, "d", 1, 100, "data/nodes.csv", "user_id")
     assert res["sample"]["center"] == "d"
-    assert {n["id"] for n in res["sample"]["nodes"]} == {"c", "d"}  # 1-hop ego network
+    assert {n["id"] for n in res["sample"]["nodes"]} == {"c", "d"}
     assert all(n["attrs"]["group"] == GROUPS[n["id"]] for n in res["sample"]["nodes"])
     assert "group" in res["summary"]["attributes"]
 
