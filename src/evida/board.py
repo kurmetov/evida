@@ -1050,6 +1050,36 @@ class Board:
             return None
         return {"name": name, "path": str(p.relative_to(self.cfg.project)), "text": p.read_text(errors="replace")}
 
+    def docs_bundle(self, group: str | None = None) -> dict[str, Any]:
+        """All docs (or one folder group such as 'experiments') with full markdown text."""
+        want = (group or "").strip().strip("/")
+        if want == "all":
+            want = ""
+        prefix = f"{want}/" if want else ""
+        items: list[dict[str, Any]] = []
+        for meta in self.docs():
+            if want and meta["group"] != want and not meta["name"].startswith(prefix):
+                continue
+            full = self.doc(meta["name"])
+            if full:
+                items.append({**meta, "path": full["path"], "text": full["text"]})
+        return {"group": want or "all", "count": len(items), "docs": items}
+
+    def docs_markdown(self, *, name: str | None = None, group: str | None = None) -> tuple[str, str] | None:
+        """Return (filename, markdown) for a single doc or a combined bundle."""
+        if name:
+            d = self.doc(name)
+            if not d:
+                return None
+            return f"{_safe_segment(Path(name).name)}.md", d["text"]
+        bundle = self.docs_bundle(group)
+        if not bundle["docs"]:
+            return None
+        parts = [f"<!-- {d['path']} -->\n\n{d['text'].strip()}" for d in bundle["docs"]]
+        label = bundle["group"] if bundle["group"] != "all" else "all-docs"
+        fname = f"{_safe_segment(self.cfg.title)}-{_safe_segment(label)}.md"
+        return fname, "\n\n---\n\n".join(parts) + "\n"
+
     def create_prereg(
         self,
         exp_id: str,

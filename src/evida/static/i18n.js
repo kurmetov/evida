@@ -81,6 +81,10 @@ const I18N = {
     auditRowsB: "Rows in B", auditExactOverlap: "Exact overlap", auditOnlyA: "Only in A", auditOnlyB: "Only in B",
     auditStale: "Result is stale: settings changed", graphBack: "Back to full graph", colFormat: "Format", colKind: "Kind",
     allMissing: "All values missing", backToList: "Back to list",
+    allExpDocs: "All experiment texts", allProjectDocs: "All docs", downloadMd: "Download .md",
+    downloadAllMd: "Download all (.md)", downloadShownMd: "Download shown (.md)",
+    filterDocsText: "Search titles & texts…", expandAll: "Expand all", collapseAll: "Collapse all", openDoc: "Open",
+    docsBundle: "Combined",
   },
   ru: {
     navRuns: "Запуски", navCompare: "Сравнение", navDocs: "Документация", error: "Ошибка",
@@ -163,5 +167,9 @@ const I18N = {
     auditRowsB: "Строк в B", auditExactOverlap: "Точное пересечение", auditOnlyA: "Только в A", auditOnlyB: "Только в B",
     auditStale: "Результат устарел: настройки изменены", graphBack: "К полному графу", colFormat: "Формат", colKind: "Тип",
     allMissing: "Все значения пропущены", backToList: "Назад к списку",
+    allExpDocs: "Все тексты экспериментов", allProjectDocs: "Все документы", downloadMd: "Скачать .md",
+    downloadAllMd: "Скачать все (.md)", downloadShownMd: "Скачать показанные (.md)",
+    filterDocsText: "Поиск по заголовкам и текстам…", expandAll: "Развернуть все", collapseAll: "Свернуть все", openDoc: "Открыть",
+    docsBundle: "Сводно",
   },
 };

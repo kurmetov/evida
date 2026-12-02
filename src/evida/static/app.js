@@ -26,12 +26,83 @@ function linkRunIds(root, byId) {
   }
 }
 
+function downloadMdHref(params) {
+  return apiUrl(`/api/docs/download?${qs(params)}`);
+}
+
+async function pageDocsBundle(group, gen) {
+  const bundle = await api(`/api/docs/all${group ? `?${qs({ group })}` : ""}`);
+  if (gen !== state.navGen) return;
+  if (!state.runs.length) { try { await loadRuns(); } catch {} if (gen !== state.navGen) return; }
+  const byId = new Map(state.runs.map((r) => [r.run_id, r]));
+  const docs = bundle.docs || [];
+  const heading = group === "experiments" ? t("allExpDocs") : (group ? group : t("allProjectDocs"));
+
+  const qIn = el("input", { type: "search", placeholder: t("filterDocsText"), style: "width:280px" });
+  const countEl = el("span", { class: "sub", style: "margin:0" });
+  const listBox = el("div", { style: "display:flex;flex-direction:column;gap:12px" });
+  const dlShownBtn = el("button", { hidden: true }, `↓ ${t("downloadShownMd")}`);
+  const dlAllLink = el("a", { class: "btn primary", href: downloadMdHref(group ? { group } : {}), download: "" }, `↓ ${t("downloadAllMd")}`);
+
+  let shownDocs = docs;
+  const items = docs.map((d) => {
+    const body = md(d.text.replace(/^\s*#\s+.*\n?/, ""), d.name);
+    linkRunIds(body, byId);
+    const stop = (e) => e.stopPropagation();
+    const openA = el("a", { href: docHref(d.name), class: "btn btn-sm", onclick: stop }, t("openDoc"));
+    const dlA = el("a", { href: downloadMdHref({ name: d.name }), download: "", class: "btn btn-sm", onclick: stop }, `↓ ${t("downloadMd")}`);
+    const det = el("details", { class: "card pad card-details", open: true },
+      el("summary", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
+        el("span", { style: "flex:1;min-width:200px" },
+          el("b", {}, d.title || d.name), " ",
+          el("span", { class: "mono", style: "color:var(--text-muted);font-size:12px;font-weight:400" }, d.path)),
+        openA, dlA),
+      el("div", { style: "margin-top:12px" }, body));
+    const hay = `${d.title} ${d.name} ${d.path} ${d.text}`.toLowerCase();
+    return { d, det, hay };
+  });
+
+  const applyFilter = () => {
+    const q = qIn.value.trim().toLowerCase();
+    const visible = [];
+    shownDocs = [];
+    for (const it of items) {
+      if (!q || it.hay.includes(q)) { visible.push(it.det); shownDocs.push(it.d); }
+    }
+    countEl.textContent = `${shownDocs.length} / ${docs.length}`;
+    dlShownBtn.hidden = !q || !shownDocs.length;
+    listBox.replaceChildren(...(visible.length ? visible : [el("div", { class: "empty" }, t("noMatch"))]));
+  };
+
+  dlShownBtn.onclick = () => {
+    const mdOut = shownDocs.map((d) => `<!-- ${d.path} -->\n\n${d.text.trim()}`).join("\n\n---\n\n") + "\n";
+    const a = el("a", { href: URL.createObjectURL(new Blob([mdOut], { type: "text/markdown;charset=utf-8" })), download: `${CFG.title || "evida"}-${group || "docs"}-filtered.md` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const expandBtn = el("button", { onclick: () => items.forEach((it) => { it.det.open = true; }) }, t("expandAll"));
+  const collapseBtn = el("button", { onclick: () => items.forEach((it) => { it.det.open = false; }) }, t("collapseAll"));
+
+  qIn.oninput = applyFilter;
+  applyFilter();
+
+  setMain(
+    el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px" },
+      el("h1", { style: "margin:0" }, `${heading} (${docs.length})`),
+      dlAllLink),
+    el("div", { class: "toolbar" }, qIn, countEl, expandBtn, collapseBtn, dlShownBtn),
+    docs.length ? listBox : el("div", { class: "empty" }, t("noDocs")),
+  );
+}
+
 async function pageDocs(name, gen) {
-  if (!state.docs.length || (name && !state.docs.some((d) => d.name === name))) {
+  const isBundle = name === "__all__" || (name && name.startsWith("__all__/"));
+  if (!state.docs.length || (name && !isBundle && !state.docs.some((d) => d.name === name))) {
     state.docs = await api("/api/docs");
     if (gen !== state.navGen) return;
   }
   name = name || state.docs[0]?.name;
+  const expCount = state.docs.filter((d) => d.group === "experiments" || d.name.startsWith("experiments/")).length;
   const filterIn = el("input", { type: "search", class: "side-filter", placeholder: t("filterSidebar"), value: state.sideFilter });
   const list = el("div");
   const renderList = () => {
@@ -44,6 +115,15 @@ async function pageDocs(name, gen) {
       groups.get(g).push(d);
     }
     const nodes = [];
+    if (!q && state.docs.length) {
+      nodes.push(el("h4", {}, t("docsBundle")));
+      if (expCount) {
+        nodes.push(el("a", { href: routeHref("docs/__all__/experiments"), class: name === "__all__/experiments" ? "active" : "" },
+          el("span", {}, t("allExpDocs")), el("span", { class: "count" }, expCount)));
+      }
+      nodes.push(el("a", { href: routeHref("docs/__all__"), class: name === "__all__" ? "active" : "" },
+        el("span", {}, t("allProjectDocs")), el("span", { class: "count" }, state.docs.length)));
+    }
     for (const [g, docs] of groups) {
       nodes.push(el("h4", {}, g ? g.split("/").pop().replace(/[_-]+/g, " ") : t("navDocs")));
       for (const d of docs) nodes.push(el("a", { href: docHref(d.name), class: d.name === name ? "active" : "" }, el("span", {}, d.title)));
@@ -53,6 +133,10 @@ async function pageDocs(name, gen) {
   filterIn.oninput = () => { state.sideFilter = filterIn.value; renderList(); };
   renderList();
   setSide(filterIn, list);
+  if (isBundle) {
+    const grp = name === "__all__" ? "" : name.slice("__all__/".length);
+    return pageDocsBundle(grp, gen);
+  }
   if (!name) return setMain(el("div", { class: "empty" }, t("noDocs")));
   const d = await api(`/api/doc/${name.split("/").map(encodeURIComponent).join("/")}`);
   if (gen !== state.navGen) return;
@@ -66,8 +150,9 @@ async function pageDocs(name, gen) {
   const body = md(d.text.replace(/^\s*#\s+.*\n?/, ""), d.name);
   linkRunIds(body, byId);
   setMain(
-    el("h1", {}, title || d.name),
-    el("div", { class: "sub mono" }, d.path),
+    el("div", { style: "display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap" },
+      el("div", {}, el("h1", {}, title || d.name), el("div", { class: "sub mono" }, d.path)),
+      el("a", { class: "btn", href: downloadMdHref({ name: d.name }), download: "" }, `↓ ${t("downloadMd")}`)),
     mentioned.length ? el("div", { class: "toolbar" }, el("span", { class: "sub", style: "margin:0" }, `${t("runsInDoc")}: ${mentioned.length}`),
       ...Object.entries(counts).map(([st, n]) => el("span", {}, statusBadge(st), ` ${n}`))) : null,
     el("div", { class: "card pad" }, body),

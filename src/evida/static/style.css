@@ -57,11 +57,11 @@ nav a { padding: 6px 12px; border-radius: 6px; color: var(--text-secondary); }
 nav a.active { background: var(--accent-soft); color: var(--accent); text-decoration: none; }
 header .spacer { flex: 1; }
 button, select, input { font: inherit; color: var(--text-primary); }
-button { background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
-  padding: 5px 12px; cursor: pointer; }
-button:hover:not(:disabled) { border-color: var(--accent); }
+button, a.btn { background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; color: var(--text-primary); text-decoration: none; }
+button:hover:not(:disabled), a.btn:hover { border-color: var(--accent); text-decoration: none; }
 button:disabled { opacity: .5; cursor: default; }
-button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.primary, a.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 select, input[type=search], input[type=text] { background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 6px; padding: 5px 8px; }
 .layout { display: grid; grid-template-columns: 240px 1fr; min-height: calc(100vh - 52px); }

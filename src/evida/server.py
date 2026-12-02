@@ -124,6 +124,8 @@ class Handler(BaseHTTPRequestHandler):
             return b.audit_provenance()
         if route == ["docs"]:
             return b.docs()
+        if route == ["docs", "all"]:
+            return b.docs_bundle(q.get("group"))
         if route == ["datasets"]:
             return b.datasets()
         if route == ["dataset"]:
@@ -179,6 +181,24 @@ class Handler(BaseHTTPRequestHandler):
             )
         return None
 
+    def _handle_board_get(self, b: Board, route: list[str], q: dict[str, str], raw_q: dict[str, list[str]]) -> None:
+        if route == ["docs", "download"]:
+            res = b.docs_markdown(name=q.get("name"), group=q.get("group"))
+            if res is None:
+                return self._not_found()
+            fname, text = res
+            body = text.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        res = self._dispatch_board_get(b, route, q, raw_q)
+        return self._not_found() if res is None else self._json(res)
+
     def do_GET(self) -> None:
         url = urlparse(self.path)
         parts = [unquote(p) for p in url.path.strip("/").split("/") if p]
@@ -211,14 +231,12 @@ class Handler(BaseHTTPRequestHandler):
                 b = self.hub.board(parts[1])
                 if b is None:
                     return self._not_found()
-                res = self._dispatch_board_get(b, parts[3:], q, raw_q)
-                return self._not_found() if res is None else self._json(res)
+                return self._handle_board_get(b, parts[3:], q, raw_q)
             return self._not_found()
 
         if parts[0] != "api" or self.board is None:
             return self._not_found()
-        res = self._dispatch_board_get(self.board, parts[1:], q, raw_q)
-        return self._not_found() if res is None else self._json(res)
+        return self._handle_board_get(self.board, parts[1:], q, raw_q)
 
     def do_POST(self) -> None:
         if not self._csrf_ok():

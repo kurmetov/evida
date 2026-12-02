@@ -270,3 +270,19 @@ def test_docs_natural_sort_and_pinned_index(tmp_path):
     assert [d["name"] for d in docs] == ["plan", "experiments/index", "experiments/S1.1", "experiments/S2.2", "experiments/S10.1"]
     assert docs[1]["group"] == ""  # pinned in top-level group via doc_order
     assert b.prereg_registry()[0]["doc_name"] == "experiments/index"
+
+
+def test_docs_bundle_and_download(client):
+    get, _, _ = client
+    bundle = get("/api/docs/all?group=experiments")
+    assert bundle["group"] == "experiments" and bundle["count"] >= 1
+    assert any(d["name"] == "experiments/S1.3_shipped" and "S1.3" in d["text"] for d in bundle["docs"])
+
+    raw_one = get("/api/docs/download?name=experiments/S1.3_shipped")
+    assert b"# S1.3" in raw_one
+    raw_all = get("/api/docs/download?group=experiments")
+    assert b"docs/experiments/S1.3_shipped.md" in raw_all
+
+    with pytest.raises(urllib.error.HTTPError) as e:
+        get("/api/docs/download?name=../../secret")
+    assert e.value.code == 404

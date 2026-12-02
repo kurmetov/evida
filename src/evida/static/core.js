@@ -17,11 +17,12 @@ const setSide = (...nodes) => { const s = $("#side"), y = s.scrollTop; s.replace
 const qs = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
 // Automatically prefixes /p/<slug> in Hub mode and adds X-Evida: 1 on POST requests (CSRF protection).
+const apiUrl = (path) => (state.hubMode && state.projectSlug && path.startsWith("/api/") && !path.startsWith("/api/hub/")
+  ? `/p/${encodeURIComponent(state.projectSlug)}${path}`
+  : path);
+
 const api = async (path, opts = {}) => {
-  let url = path;
-  if (state.hubMode && state.projectSlug && url.startsWith("/api/") && !url.startsWith("/api/hub/")) {
-    url = `/p/${encodeURIComponent(state.projectSlug)}${url}`;
-  }
+  const url = apiUrl(path);
   const headers = { ...(opts.headers || {}) };
   if (opts.method && opts.method.toUpperCase() !== "GET") {
     headers["X-Evida"] = "1";

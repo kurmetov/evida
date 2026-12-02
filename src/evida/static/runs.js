@@ -113,17 +113,26 @@ async function pageExperiments(gen) {
   const missId = (m) => (typeof m === "string" ? m : m.run_id);
   const preTable = prereg.length
     ? el("div", { class: "card table-wrap" }, el("table", {},
-      el("thead", {}, el("tr", {}, el("th", {}, t("colFile")), el("th", {}, t("citedRuns")), el("th", {}, t("missingRuns")))),
+      el("thead", {}, el("tr", {}, el("th", {}, t("colFile")), el("th", {}, t("citedRuns")), el("th", {}, t("missingRuns")), el("th", {}))),
       el("tbody", {}, ...prereg.map((p) => el("tr", {},
         el("td", { class: "wrap" }, p.doc_name
           ? el("a", { href: routeHref(`docs/${p.doc_name}`) }, p.title || p.file)
           : el("span", { class: "mono" }, p.title || p.file), p.title ? el("div", { class: "mono sub", style: "margin:0" }, p.file) : null),
         el("td", { class: "wrap" }, ...(p.cited_runs || []).map(runTag)),
-        el("td", { class: "wrap" }, ...(p.missing_runs || []).map((m) => el("span", { class: "tag mono", style: "color:var(--critical);margin-right:4px" }, missId(m)))))))))
+        el("td", { class: "wrap" }, ...(p.missing_runs || []).map((m) => el("span", { class: "tag mono", style: "color:var(--critical);margin-right:4px" }, missId(m)))),
+        el("td", { class: "num" }, p.doc_name ? el("a", { class: "btn btn-sm", href: apiUrl(`/api/docs/download?${qs({ name: p.doc_name })}`), download: "" }, `↓ .md`) : null))))))
     : el("div", { class: "empty" }, t("noPreregFiles"));
   const uncited = state.runs.filter((r) => r.has_prereg === false);
+  const hasExpDocs = prereg.some((p) => p.doc_name && p.doc_name.startsWith("experiments/"));
+  const dlGroup = hasExpDocs ? "experiments" : "";
   setMain(
-    el("h1", {}, t("expRegistry")),
+    el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px" },
+      el("h1", { style: "margin:0" }, t("expRegistry")),
+      CFG.has_docs ? el("div", { class: "toolbar", style: "margin:0" },
+        el("a", { class: "btn", href: routeHref(dlGroup ? `docs/__all__/${dlGroup}` : "docs/__all__") },
+          `${dlGroup ? t("allExpDocs") : t("allProjectDocs")}${prereg.length ? ` (${prereg.length})` : ""}`),
+        el("a", { class: "btn primary", href: apiUrl(`/api/docs/download${dlGroup ? `?${qs({ group: dlGroup })}` : ""}`), download: "" },
+          `↓ ${t("downloadAllMd")}`)) : null),
     el("div", { class: "toolbar" }, q),
     el("div", { class: "card table-wrap" }, el("table", {}, thead, tbody)),
     el("h2", {}, t("preregRegistry")),
