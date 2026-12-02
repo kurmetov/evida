@@ -975,12 +975,20 @@ class Board:
             self._doc_title_cache[p] = (sig, title)
         return title
 
+    @staticmethod
+    def _doc_sort_key(name: str) -> tuple[int, list[tuple[int, int | str]]]:
+        stem = Path(name).stem.lower()
+        is_index = 0 if stem in ("index", "readme") else 1
+        parts = [(0, int(p)) if p.isdigit() else (1, p.lower()) for p in re.split(r"(\d+)", name)]
+        return (is_index, parts)
+
     def prereg_registry(self) -> list[dict[str, Any]]:
         """Every prereg file with the runs it cites (found) and mentions (missing)."""
         by_id = {r["run_id"]: r for r in self.runs()}
         docs_root = self.cfg.docs.resolve() if self.cfg.docs else None
+        files = sorted(self._prereg_files(), key=lambda f: self._doc_sort_key(self._rel(f) or f.name))
         out = []
-        for f in self._prereg_files():
+        for f in files:
             doc_name = None
             if docs_root:
                 try:
@@ -1013,22 +1021,23 @@ class Board:
             by_name[name] = p
 
         # Ordering: doc_order entries can match exact doc names OR folder prefixes (e.g. "experiments").
+        pinned = {entry for entry in self.cfg.doc_order if entry in by_name}
         ordered: list[str] = []
         for entry in self.cfg.doc_order:
             if entry in by_name and entry not in ordered:
                 ordered.append(entry)
             prefix = entry.rstrip("/") + "/"
-            for name in sorted(by_name):
+            for name in sorted(by_name, key=self._doc_sort_key):
                 if name.startswith(prefix) and name not in ordered:
                     ordered.append(name)
-        for name in sorted(by_name):
+        for name in sorted(by_name, key=self._doc_sort_key):
             if name not in ordered:
                 ordered.append(name)
 
         out = []
         for name in ordered:
             title = self._doc_title(by_name[name], Path(name).name)
-            group = name.rsplit("/", 1)[0] if "/" in name else ""
+            group = "" if name in pinned else (name.rsplit("/", 1)[0] if "/" in name else "")
             out.append({"name": name, "title": title, "group": group})
         return out
 

@@ -256,3 +256,17 @@ def test_prereg_registry_has_prereg_file_sizes(client):
     run = get(f"/api/run/{run2_id}")
     assert isinstance(run["files"], list) and run["file_sizes"]["summary.json"] > 0
     assert run["prereg_doc_name"] in ("experiments", "experiments/S1.3_shipped")
+
+
+def test_docs_natural_sort_and_pinned_index(tmp_path):
+    (tmp_path / "docs" / "experiments").mkdir(parents=True)
+    (tmp_path / "evida.toml").write_text('doc_order = ["plan", "experiments/index", "experiments"]\n')
+    (tmp_path / "docs" / "plan.md").write_text("# Plan\n")
+    (tmp_path / "docs" / "experiments" / "index.md").write_text("# Experiment registry\n")
+    for n in ("S10.1", "S2.2", "S1.1"):
+        (tmp_path / "docs" / "experiments" / f"{n}.md").write_text(f"# {n}\n")
+    b = Board(load(tmp_path))
+    docs = b.docs()
+    assert [d["name"] for d in docs] == ["plan", "experiments/index", "experiments/S1.1", "experiments/S2.2", "experiments/S10.1"]
+    assert docs[1]["group"] == ""  # pinned in top-level group via doc_order
+    assert b.prereg_registry()[0]["doc_name"] == "experiments/index"

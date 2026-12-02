@@ -109,10 +109,11 @@ td.num, th.num { text-align: right; }
 .kv dt { color: var(--text-muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 14px; }
-.md { line-height: 1.55; overflow-wrap: anywhere; }
-.md table { width: auto; margin: 10px 0; }
+.md { line-height: 1.55; overflow-wrap: break-word; }
+.md table { width: 100%; margin: 10px 0; }
 .md th { position: static; }
-.md td, .md th { white-space: normal; }
+.md td, .md th { white-space: normal; overflow-wrap: break-word; word-break: normal; vertical-align: top; }
+.md td:first-child, .md th:first-child { min-width: 64px; }
 .md h1 { font-size: 20px; } .md h2 { font-size: 17px; margin-top: 26px; } .md h3 { font-size: 15px; }
 .md pre { background: var(--surface-2); padding: 10px; border-radius: 6px; overflow: auto; }
 .md code { background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }

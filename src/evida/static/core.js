@@ -112,15 +112,28 @@ function renderMarkdown(text, baseDocName) {
       out.push(`<blockquote>${buf.map(mdInl).join("<br>")}</blockquote>`);
       continue;
     }
-    // Pipe tables: header | separator | body
+    // Pipe tables: header | separator | body (respect escaped \| and pipes inside `code`)
     if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-      const splitRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      const splitRow = (r) => {
+        const s = r.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+        const cells = [];
+        let cur = "", inCode = false;
+        for (let k = 0; k < s.length; k++) {
+          const ch = s[k];
+          if (ch === "\\" && s[k + 1] === "|" && !inCode) { cur += "|"; k++; }
+          else if (ch === "`") { inCode = !inCode; cur += ch; }
+          else if (ch === "|" && !inCode) { cells.push(cur.trim()); cur = ""; }
+          else cur += ch;
+        }
+        cells.push(cur.trim());
+        return cells;
+      };
       const head = splitRow(line);
       i += 2;
       const body = [];
       while (i < lines.length && lines[i].includes("|") && lines[i].trim()) { body.push(splitRow(lines[i])); i++; }
-      out.push(`<table><thead><tr>${head.map((c) => `<th>${mdInl(c)}</th>`).join("")}</tr></thead><tbody>${
-        body.map((r) => `<tr>${r.map((c) => `<td>${mdInl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      out.push(`<div class="table-wrap"><table><thead><tr>${head.map((c) => `<th>${mdInl(c)}</th>`).join("")}</tr></thead><tbody>${
+        body.map((r) => `<tr>${head.map((_, j) => `<td>${mdInl(r[j] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
       continue;
     }
     if (LI_RE.test(line)) {
