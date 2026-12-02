@@ -1,16 +1,138 @@
 "use strict";
 
+// Local wrappers: core.js helpers may not be merged yet (names differ to avoid redeclaration clashes).
+const rbCopy = async (str) => {
+  try {
+    if (typeof copyText === "function") await copyText(str);
+    else await navigator.clipboard.writeText(str);
+    showToast(t("copied"));
+  } catch (e) { showToast(e.message || String(e)); }
+};
+const rbLower = (m) => (typeof isLowerBetter === "function" ? isLowerBetter(m) : /loss|err|mse|mae|rmse|perplex|wer|cer/i.test(m || ""));
+const rbSize = (b) => (typeof b !== "number" ? "" : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`);
+const rbDate = (s) => (s || "").replace("T", " ").slice(0, 16);
+const rbRunLink = (id) => el("a", { href: routeHref(`run/${encodeURIComponent(id)}`), class: "mono" }, id);
+
 function sideExperiments(active) {
-  const counts = {};
-  for (const r of state.runs) counts[r.experiment] = (counts[r.experiment] || 0) + 1;
-  const link = (name, label, n) => el("a", {
+  const info = {};
+  for (const r of state.runs) {
+    const o = (info[r.experiment] ||= { n: 0, ok: 0, failed: 0, running: 0, nov: 0 });
+    o.n++;
+    if (r.status === "ok") o.ok++; else if (r.status === "failed") o.failed++; else if (r.status === "running") o.running++;
+    if (!r.verdict) o.nov++;
+  }
+  const list = el("div");
+  const link = (name, label, n, o) => el("a", {
     href: name ? routeHref(`runs/${encodeURIComponent(name)}`) : routeHref("runs"),
     class: active === name ? "active" : "",
-  }, el("span", { style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, label), el("span", { class: "count" }, n));
+    title: o ? `${label}: ${t("st_ok")} ${o.ok} · ${t("st_failed")} ${o.failed} · ${t("st_running")} ${o.running} · ${t("noVerdict")} ${o.nov}` : label,
+  }, el("span", { style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, label),
+  o && (o.failed || o.running) ? el("span", { class: "side-dot", style: `background:var(${o.failed ? "--critical" : "--warning"})` }) : null,
+  el("span", { class: "count" }, n));
+  const renderList = () => {
+    const f = (state.sideFilter || "").trim().toLowerCase();
+    list.replaceChildren(
+      link(undefined, t("allRuns"), state.runs.length),
+      ...Object.keys(info).sort(cmp).filter((k) => !f || k.toLowerCase().includes(f)).map((k) => link(k, k, info[k].n, info[k])));
+  };
+  const inp = el("input", { type: "search", class: "side-filter", placeholder: t("filterSidebar"), value: state.sideFilter || "" });
+  inp.oninput = () => { state.sideFilter = inp.value; renderList(); }; // only the list is rebuilt, so the input keeps focus
+  renderList();
   setSide(
     el("h4", {}, t("experiments")),
-    link(undefined, t("allRuns"), state.runs.length),
-    ...Object.keys(counts).sort(cmp).map((k) => link(k, k, counts[k])),
+    inp,
+    el("a", { href: routeHref("experiments"), class: active === "__registry__" ? "active" : "" }, t("expRegistry")),
+    list,
+  );
+  list.querySelector("a.active")?.scrollIntoView({ block: "nearest" });
+}
+
+// ---------- Experiments & prereg registry ----------
+async function pageExperiments(gen) {
+  const [, prereg] = await Promise.all([loadRuns(), api("/api/prereg").catch(() => [])]);
+  if (gen !== state.navGen) return;
+  sideExperiments("__registry__");
+  const metric = pickSummaryCols(state.runs)[0];
+  const lower = rbLower(metric);
+  const groups = new Map();
+  for (const r of state.runs) {
+    if (!groups.has(r.experiment)) groups.set(r.experiment, { name: r.experiment, runs: [], st: {}, vd: {}, pre: 0, preKnown: false, last: null, best: null });
+    const g = groups.get(r.experiment);
+    g.runs.push(r);
+    g.st[r.status] = (g.st[r.status] || 0) + 1;
+    if (r.verdict) g.vd[r.verdict] = (g.vd[r.verdict] || 0) + 1;
+    if (r.has_prereg !== undefined) g.preKnown = true;
+    if (r.has_prereg) g.pre++;
+    if (!g.last || (r.started_at || "") > (g.last.started_at || "")) g.last = r;
+    const v = metric ? flatten(r.summary || {})[metric] : null;
+    if (Number.isFinite(v) && (!g.best || (lower ? v < g.best.v : v > g.best.v))) g.best = { v, run: r };
+  }
+  const rows = [...groups.values()];
+  const q = el("input", { type: "search", placeholder: t("filterRuns"), style: "width:220px" });
+  let sortKey = "last", sortAsc = false;
+  const cols = [
+    { key: "name", label: t("colExperiment"), val: (g) => g.name },
+    { key: "n", label: t("colRuns"), num: true, val: (g) => g.runs.length },
+    { key: "st", label: t("colStatus"), val: (g) => (g.st.failed || 0) * 1e6 + (g.st.running || 0) * 1e3 + (g.st.incomplete || 0) },
+    { key: "vd", label: t("colVerdict"), num: true, val: (g) => Object.values(g.vd).reduce((a, b) => a + b, 0) },
+    { key: "best", label: `${t("colBest")}${metric ? ` (${metric})` : ""}`, num: true, val: (g) => g.best?.v ?? null },
+    { key: "pre", label: t("prereg"), num: true, val: (g) => (g.preKnown ? g.pre : null) },
+    { key: "last", label: t("colLast"), val: (g) => g.last?.started_at || null },
+  ];
+  const thead = el("thead"), tbody = el("tbody");
+  const renderHead = () => thead.replaceChildren(el("tr", {}, ...cols.map((c) => el("th", {
+    class: "sortable" + (c.num ? " num" : ""),
+    "aria-sort": sortKey === c.key ? (sortAsc ? "ascending" : "descending") : "none",
+    onclick: () => { if (sortKey === c.key) sortAsc = !sortAsc; else { sortKey = c.key; sortAsc = c.key === "name"; } renderHead(); renderBody(); },
+  }, c.label + (sortKey === c.key ? (sortAsc ? " ▲" : " ▼") : "")))));
+  const renderBody = () => {
+    const f = q.value.trim().toLowerCase();
+    const col = cols.find((c) => c.key === sortKey);
+    const list = rows.filter((g) => !f || g.name.toLowerCase().includes(f)).sort((a, b) => {
+      const va = col.val(a), vb = col.val(b);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return cmp(va, vb) * (sortAsc ? 1 : -1);
+    });
+    if (!list.length) return tbody.replaceChildren(el("tr", {}, el("td", { colspan: cols.length, class: "empty" }, t("noMatch"))));
+    tbody.replaceChildren(...list.map((g) => el("tr", {},
+      el("td", {}, el("a", { href: routeHref(`runs/${encodeURIComponent(g.name)}`) }, g.name)),
+      el("td", { class: "num" }, g.runs.length),
+      el("td", {}, ...["ok", "running", "failed", "incomplete"].filter((s) => g.st[s]).map((s) => el("span", { class: "tag", style: "margin-right:4px" }, `${t("st_" + s)} ${g.st[s]}`))),
+      el("td", {}, ...Object.entries(g.vd).map(([v, n]) => el("span", { style: "margin-right:4px" }, verdictBadge(v), n > 1 ? ` ×${n}` : ""))),
+      el("td", { class: "num mono" }, g.best ? [fmt(g.best.v), " ", el("a", { href: routeHref(`run/${encodeURIComponent(g.best.run.run_id)}`), title: g.best.run.run_id }, "↗")] : "—"),
+      el("td", { class: "num" }, g.preKnown ? `${g.pre}/${g.runs.length}` : "—"),
+      el("td", {}, g.last ? [rbDate(g.last.started_at) + " ", el("a", { href: routeHref(`run/${encodeURIComponent(g.last.run_id)}`), title: g.last.run_id }, "↗")] : "—"))));
+  };
+  q.oninput = renderBody;
+  renderHead(); renderBody();
+
+  const runTag = (r) => el("span", { style: "display:inline-flex;gap:4px;align-items:center;margin:0 8px 4px 0" },
+    rbRunLink(r.run_id), statusBadge(r.status), verdictBadge(r.verdict));
+  const missId = (m) => (typeof m === "string" ? m : m.run_id);
+  const preTable = prereg.length
+    ? el("div", { class: "card table-wrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, t("colFile")), el("th", {}, t("citedRuns")), el("th", {}, t("missingRuns")))),
+      el("tbody", {}, ...prereg.map((p) => el("tr", {},
+        el("td", { class: "wrap" }, p.doc_name
+          ? el("a", { href: routeHref(`docs/${p.doc_name}`) }, p.title || p.file)
+          : el("span", { class: "mono" }, p.title || p.file), p.title ? el("div", { class: "mono sub", style: "margin:0" }, p.file) : null),
+        el("td", { class: "wrap" }, ...(p.cited_runs || []).map(runTag)),
+        el("td", { class: "wrap" }, ...(p.missing_runs || []).map((m) => el("span", { class: "tag mono", style: "color:var(--critical);margin-right:4px" }, missId(m)))))))))
+    : el("div", { class: "empty" }, t("noPreregFiles"));
+  const uncited = state.runs.filter((r) => r.has_prereg === false);
+  setMain(
+    el("h1", {}, t("expRegistry")),
+    el("div", { class: "toolbar" }, q),
+    el("div", { class: "card table-wrap" }, el("table", {}, thead, tbody)),
+    el("h2", {}, t("preregRegistry")),
+    preTable,
+    uncited.length
+      ? el("details", { class: "card pad card-details", style: "margin-top:14px" },
+        el("summary", {}, `${t("uncitedRuns")} (${uncited.length})`),
+        el("div", { style: "margin-top:8px" }, ...uncited.map(runTag)))
+      : null,
   );
 }
 
@@ -32,10 +154,17 @@ function pickSummaryCols(runs) {
 async function pageRuns(exp, gen) {
   await loadRuns();
   if (gen !== state.navGen) return;
+  const known = new Set(state.runs.map((r) => r.run_id));
+  for (const id of [...state.selected]) if (!known.has(id)) state.selected.delete(id); // drop stale selections
+  saveSel();
   sideExperiments(exp);
   const baseRuns = state.runs.filter((r) => !exp || r.experiment === exp);
   const metricCols = pickSummaryCols(baseRuns);
   const flatById = new Map(baseRuns.map((r) => [r.run_id, flatten(r.summary || {})]));
+
+  const vkey = skey("runsview:" + (exp || "__all__"));
+  let view = {};
+  try { view = JSON.parse(sessionStorage.getItem(vkey)) || {}; } catch {}
 
   const q = el("input", { type: "search", placeholder: t("filterRuns"), style: "width:220px" });
   const statusSel = el("select", {},
@@ -45,12 +174,37 @@ async function pageRuns(exp, gen) {
     el("option", { value: "" }, t("allVerdicts")),
     ...["accepted", "shipped", "rejected", "closed"].map((v) => el("option", { value: v }, t("vd_" + v))),
     el("option", { value: "none" }, t("noVerdict")));
-  const cmpBtn = el("button", { class: "primary", onclick: () => (location.hash = routeHref(`compare/${[...state.selected].join(",")}`)) });
+  q.value = view.q || ""; statusSel.value = view.st || ""; verdictSel.value = view.vd || "";
+  const cmpBtn = el("button", {
+    class: "primary",
+    onclick: () => (location.hash = state.selected.size <= 20 ? routeHref(`compare/${[...state.selected].join(",")}`) : routeHref("compare")),
+  });
+  const clearBtn = el("button", { onclick: () => { state.selected.clear(); saveSel(); updateBtn(); renderBody(); } });
+  const hint = el("span", { class: "sub", style: "margin:0" });
+  const allCb = el("input", { type: "checkbox", "aria-label": "select all filtered" });
   const thead = el("thead");
   const tbody = el("tbody");
-  let sortKey = "started_at", sortAsc = false;
+  let sortKey = view.sortKey || "started_at", sortAsc = view.sortAsc ?? false;
+  let limit = 200, shownRuns = [];
 
-  const updateBtn = () => { cmpBtn.textContent = t("compareN", state.selected.size); cmpBtn.disabled = state.selected.size < 2; };
+  const saveView = () => {
+    state.runsView = { q: q.value, st: statusSel.value, vd: verdictSel.value, sortKey, sortAsc };
+    try { sessionStorage.setItem(vkey, JSON.stringify(state.runsView)); } catch {}
+  };
+  const updateBtn = () => {
+    const n = state.selected.size;
+    cmpBtn.textContent = t("compareN", n); cmpBtn.disabled = n < 2;
+    clearBtn.textContent = t("clearSel", n); clearBtn.style.display = n ? "" : "none";
+    const inView = baseRuns.filter((r) => state.selected.has(r.run_id)).length;
+    hint.textContent = inView < n ? t("selectedInView", n, inView) : "";
+    const k = shownRuns.filter((r) => state.selected.has(r.run_id)).length;
+    allCb.checked = shownRuns.length > 0 && k === shownRuns.length;
+    allCb.indeterminate = k > 0 && k < shownRuns.length;
+  };
+  allCb.onchange = () => {
+    for (const r of shownRuns) allCb.checked ? state.selected.add(r.run_id) : state.selected.delete(r.run_id);
+    saveSel(); updateBtn(); renderBody();
+  };
 
   const getVal = (r, key) => {
     if (key.startsWith("m:")) return flatById.get(r.run_id)?.[key.slice(2)] ?? null;
@@ -58,32 +212,39 @@ async function pageRuns(exp, gen) {
   };
 
   const cols = [
-    { key: null, label: "" },
+    { key: null, label: "", sel: true },
     { key: "run_id", label: t("colRun") },
     { key: "experiment", label: t("colExperiment") },
     { key: null, label: t("colTags") },
     { key: "status", label: t("colStatus") },
     { key: "verdict", label: t("colVerdict") },
     ...metricCols.map((m) => ({ key: `m:${m}`, label: m, num: true })),
+    { key: "note", label: t("colNote") },
     { key: null, label: "Git" },
     { key: "started_at", label: t("colStarted") },
     { key: "elapsed_s", label: t("colDuration"), num: true },
   ];
+  if (!cols.some((c) => c.key === sortKey)) { sortKey = "started_at"; sortAsc = false; }
 
+  const refilter = () => { limit = 200; saveView(); renderBody(); };
   const renderHead = () => {
     thead.replaceChildren(el("tr", {}, ...cols.map((c) => {
+      if (c.sel) return el("th", {}, allCb);
       if (!c.key) return el("th", { class: c.num ? "num" : "" }, c.label);
       const arrow = sortKey === c.key ? (sortAsc ? " ▲" : " ▼") : "";
       return el("th", {
         class: "sortable" + (c.num ? " num" : ""),
+        "aria-sort": sortKey === c.key ? (sortAsc ? "ascending" : "descending") : "none",
         onclick: () => {
           if (sortKey === c.key) sortAsc = !sortAsc;
           else { sortKey = c.key; sortAsc = !c.num && c.key !== "started_at"; }
-          renderHead(); renderBody();
+          saveView(); renderHead(); renderBody();
         },
       }, c.label + arrow);
     })));
   };
+
+  const setQuery = (v) => { q.value = v; refilter(); };
 
   const renderBody = () => {
     const f = q.value.trim().toLowerCase();
@@ -107,35 +268,52 @@ async function pageRuns(exp, gen) {
       if (vb == null) return -1;
       return cmp(va, vb) * (sortAsc ? 1 : -1);
     });
-    tbody.replaceChildren(...sorted.map((r) => {
+    shownRuns = sorted;
+    if (baseRuns.length && !sorted.length) {
+      tbody.replaceChildren(el("tr", {}, el("td", { colspan: cols.length, class: "empty" }, t("noMatch"), " ",
+        el("button", { class: "btn-sm", onclick: () => { q.value = ""; statusSel.value = ""; verdictSel.value = ""; refilter(); } }, t("clearFilters")))));
+      return updateBtn();
+    }
+    const rowsOut = sorted.slice(0, limit).map((r) => {
       const cb = el("input", { type: "checkbox", "aria-label": `select ${r.run_id}` });
       cb.checked = state.selected.has(r.run_id);
       cb.onchange = () => { cb.checked ? state.selected.add(r.run_id) : state.selected.delete(r.run_id); saveSel(); updateBtn(); };
       const flat = flatById.get(r.run_id) || {};
       const delta = r.delta || {};
+      const note = el("td", { class: "clip", title: r.note || "", style: "cursor:pointer" }, r.note || "—");
+      note.onclick = () => { note.classList.toggle("clip"); note.classList.toggle("wrap"); };
       return el("tr", {},
         el("td", {}, cb),
-        el("td", {}, el("a", { href: routeHref(`run/${encodeURIComponent(r.run_id)}`), class: "mono" }, r.run_id)),
-        el("td", {}, r.experiment),
-        el("td", {}, ...Object.entries(r.tags || {}).map(([k, v]) => el("span", { class: "tag" }, `${k}: ${v}`))),
+        el("td", {}, rbRunLink(r.run_id), r.has_prereg ? el("span", { class: "tag", style: "margin-left:6px", title: t("hasPrereg") }, "P") : null),
+        el("td", {}, el("a", { href: routeHref(`runs/${encodeURIComponent(r.experiment)}`) }, r.experiment)),
+        el("td", {}, ...Object.entries(r.tags || {}).map(([k, v]) =>
+          el("span", { class: "tag", style: "cursor:pointer", onclick: () => setQuery(`${k}=${v}`) }, `${k}: ${v}`))),
         el("td", {}, statusBadge(r.status)),
         el("td", {}, verdictBadge(r.verdict) || el("span", { style: "color:var(--text-muted)" }, "—")),
-        ...metricCols.map((m) => el("td", { class: "num mono" }, fmt(flat[m]), fmtDelta(delta[m]))),
-        el("td", { class: "mono", title: r.git_commit || "" }, (r.git_commit || "").slice(0, 7) || "—", r.git_dirty ? el("span", { class: "tag", style: "margin-left:6px" }, "dirty") : ""),
-        el("td", { title: r.started_at || "" }, (r.started_at || "").replace("T", " ").slice(0, 16)),
+        ...metricCols.map((m) => el("td", { class: "num mono" }, fmt(flat[m]), fmtDelta(delta[m], m))),
+        note,
+        el("td", { class: "mono", title: r.git_commit || "" }, (r.git_commit || "").slice(0, 7) || "—", r.git_dirty ? el("span", { class: "tag", style: "margin-left:6px" }, t("dirty")) : ""),
+        el("td", { title: r.started_at || "" }, rbDate(r.started_at)),
         el("td", { class: "num" }, dur(r.elapsed_s)));
-    }));
+    });
+    if (sorted.length > limit) {
+      rowsOut.push(el("tr", {}, el("td", { colspan: cols.length }, el("button", {
+        onclick: () => { limit = Infinity; renderBody(); },
+      }, t("showMore", sorted.length - limit)))));
+    }
+    tbody.replaceChildren(...rowsOut);
+    updateBtn();
   };
 
-  q.oninput = renderBody;
-  statusSel.onchange = renderBody;
-  verdictSel.onchange = renderBody;
-  renderHead(); renderBody(); updateBtn();
+  q.oninput = refilter;
+  statusSel.onchange = refilter;
+  verdictSel.onchange = refilter;
+  renderHead(); renderBody();
   setMain(
     el("h1", {}, exp || t("allRuns")),
     el("div", { class: "sub" }, t("runsSub", baseRuns.length, CFG.runs_rel || CFG.runs)),
-    el("div", { class: "toolbar" }, q, statusSel, verdictSel, cmpBtn),
-    el("div", { class: "card scroll" }, el("table", {}, thead, tbody)),
+    el("div", { class: "toolbar" }, q, statusSel, verdictSel, cmpBtn, clearBtn, hint),
+    el("div", { class: "card table-wrap" }, el("table", {}, thead, tbody)),
     baseRuns.length ? null : el("div", { class: "empty" }, t("noRuns")),
   );
 }
@@ -149,47 +327,80 @@ async function pageRun(id, tab, gen) {
   const tabs = ["overview", "parameters", "metrics", "log", "reports", "files"];
   const body = el("div");
   let livePaused = false;
-  const liveCtrl = run.status === "running"
-    ? (() => {
-        const btn = el("button", { style: "padding:2px 8px;font-size:12px" }, t("pauseLive"));
-        btn.onclick = () => { livePaused = !livePaused; btn.textContent = livePaused ? t("resumeLive") : t("pauseLive"); };
-        return el("span", { class: "live-pill" }, `● ${t("liveUpdating")}`, btn);
-      })()
-    : null;
+  const livePill = el("span", { class: "live-pill" });
+  const vdSlot = el("span");
+  const hdr = {
+    setVerdict: (v) => vdSlot.replaceChildren(...keep([verdictBadge(v)])),
+    fails: 0,
+    // Poll callbacks report success/failure; 3 failures in a row flip the pill to offline.
+    live(ok) {
+      this.fails = ok ? 0 : this.fails + 1;
+      const off = this.fails >= 3;
+      livePill.firstChild.textContent = off ? `○ ${t("liveOffline")}` : `● ${t("liveUpdating")}`;
+    },
+  };
+  hdr.setVerdict(run.meta.verdict);
+  let liveCtrl = null;
+  if (run.status === "running") {
+    const btn = el("button", { class: "btn-sm" }, t("pauseLive"));
+    btn.onclick = () => { livePaused = !livePaused; btn.textContent = livePaused ? t("resumeLive") : t("pauseLive"); };
+    livePill.append(document.createTextNode(`● ${t("liveUpdating")}`), btn);
+    liveCtrl = livePill;
+  }
   const closeBtn = run.status === "incomplete"
     ? el("button", {
         onclick: async () => {
-          await api(`/api/run/${encodeURIComponent(id)}/close`, { method: "POST", body: JSON.stringify({ status: "partial" }) });
-          showToast(t("saved"));
-          route();
+          closeBtn.disabled = true;
+          try {
+            await api(`/api/run/${encodeURIComponent(id)}/close`, { method: "POST", body: JSON.stringify({ status: "partial" }) });
+            showToast(t("saved"));
+            route();
+          } catch (e) { showToast(e.message || String(e)); } finally { closeBtn.disabled = false; }
         },
       }, t("closeRun"))
     : null;
+
+  const inCmp = () => state.selected.has(run.run_id);
+  const cmpToggle = el("button", {
+    onclick: () => {
+      inCmp() ? state.selected.delete(run.run_id) : state.selected.add(run.run_id);
+      saveSel(); cmpToggle.textContent = inCmp() ? `✓ ${t("inCompare")}` : `+ ${t("addToCompare")}`;
+    },
+  }, inCmp() ? `✓ ${t("inCompare")}` : `+ ${t("addToCompare")}`);
+  const pr = run.preregistration;
+  const preBadge = pr
+    ? (run.prereg_doc_name
+      ? el("a", { class: "tag", href: routeHref(`docs/${run.prereg_doc_name}`) }, `${t("prereg")}: ${pr.file}`)
+      : el("span", { class: "tag" }, `${t("prereg")}: ${pr.file}`))
+    : el("span", { class: "tag", style: "color:var(--text-muted)" }, t("noPrereg"));
 
   setMain(
     el("div", { class: "sub" }, el("a", { href: routeHref(`runs/${encodeURIComponent(run.meta.experiment)}`) }, run.meta.experiment), ` / ${t("run")}`),
     el("h1", { class: "mono" }, run.run_id),
     el("div", { class: "toolbar" },
       statusBadge(run.status),
-      verdictBadge(run.meta.verdict),
+      vdSlot,
       liveCtrl,
       closeBtn,
+      cmpToggle,
+      el("button", { onclick: () => rbCopy(run.run_id) }, t("copyId")),
+      preBadge,
       ...Object.entries(run.meta.tags || {}).map(([k, v]) => el("span", { class: "tag" }, `${k}: ${v}`))),
-    el("div", { class: "tabs" }, ...tabs.map((tb) => el("a", {
+    el("div", { class: "tabs sticky-tabs" }, ...tabs.map((tb) => el("a", {
       href: routeHref(`run/${encodeURIComponent(id)}/${tb}`), class: tb === tab ? "active" : "",
     }, t("tab_" + tb)))),
     body,
   );
   const isLive = () => run.status === "running" && !livePaused;
-  if (tab === "overview") return tabOverview(run, body, gen, isLive);
+  if (tab === "overview") return tabOverview(run, body, gen, isLive, hdr);
   if (tab === "parameters") return tabParams(run, body);
-  if (tab === "metrics") return tabMetrics(run, body, gen, isLive);
-  if (tab === "log") return tabLog(run, body, gen, isLive);
+  if (tab === "metrics") return tabMetrics(run, body, gen, isLive, hdr);
+  if (tab === "log") return tabLog(run, body, gen, isLive, hdr);
   if (tab === "reports") return tabReports(run, body);
   if (tab === "files") return tabFiles(run, body);
 }
 
-function tabOverview(run, body, gen, isLive) {
+function tabOverview(run, body, gen, isLive, hdr) {
   const m = run.meta;
   const kv = (pairs) => el("dl", { class: "kv" }, ...pairs.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
 
@@ -201,27 +412,28 @@ function tabOverview(run, body, gen, isLive) {
       o.selected = m.verdict === v;
       return o;
     }));
-  const baseSel = el("select", { style: "max-width:220px" },
-    el("option", { value: "" }, "—"),
-    ...state.runs.filter((r) => r.run_id !== run.run_id).slice(0, 100).map((r) => {
-      const o = el("option", { value: r.run_id }, r.run_id);
-      o.selected = m.baseline === r.run_id;
-      return o;
-    }));
+  // Free-text input + datalist: no run is ever dropped from the choices, and the current baseline is always kept as value.
+  const others = state.runs.filter((r) => r.run_id !== run.run_id);
+  const ids = [...others.filter((r) => r.experiment === m.experiment), ...others.filter((r) => r.experiment !== m.experiment)].map((r) => r.run_id);
+  const baseIn = el("input", { type: "text", list: "baseline-list", value: m.baseline || "", placeholder: t("baseline"), style: "max-width:220px" });
+  const baseList = el("datalist", { id: "baseline-list" }, ...ids.map((v) => el("option", { value: v })));
   const noteIn = el("input", { type: "text", value: m.note || "", placeholder: t("note"), style: "min-width:180px;flex:1" });
   const saveBtn = el("button", {
     class: "primary",
     onclick: async () => {
       saveBtn.disabled = true;
-      await api(`/api/run/${encodeURIComponent(run.run_id)}/verdict`, {
-        method: "POST",
-        body: JSON.stringify({ verdict: vdSel.value || null, baseline: baseSel.value || null, note: noteIn.value }),
-      });
-      saveBtn.disabled = false;
-      showToast(t("saved"));
-      route();
+      try {
+        const verdict = vdSel.value || null, baseline = baseIn.value.trim() || null, note = noteIn.value;
+        await api(`/api/run/${encodeURIComponent(run.run_id)}/verdict`, { method: "POST", body: JSON.stringify({ verdict, baseline, note }) });
+        Object.assign(m, { verdict, baseline, note });
+        const cached = state.runs.find((r) => r.run_id === run.run_id);
+        if (cached) Object.assign(cached, { verdict, baseline, note });
+        hdr.setVerdict(verdict);
+        showToast(t("saved"));
+      } catch (e) { showToast(e.message || String(e)); } finally { saveBtn.disabled = false; }
     },
   }, t("save"));
+  noteIn.onkeydown = (e) => { if (e.key === "Enter") saveBtn.click(); };
 
   // Summary card with expandable overflow (never silently drops keys > 40).
   const flatSum = Object.entries(flatten(run.summary || {}));
@@ -235,19 +447,22 @@ function tabOverview(run, body, gen, isLive) {
     sumCard.replaceChildren(...keep([
       el("h2", { style: "margin-top:0" }, t("summary")),
       flatSum.length
-        ? kv(shown.map(([k, v]) => [k, el("span", { class: "mono" }, fmt(v), fmtDelta(delta[k]))]))
+        ? kv(shown.map(([k, v]) => [k, el("span", { class: "mono" }, fmt(v), fmtDelta(delta[k], k))]))
         : el("div", { class: "empty" }, t("noSummary")),
       more,
     ]));
   };
   renderSummary(40);
 
+  const pr = run.preregistration;
   body.append(
     el("div", { class: "card pad", style: "margin-bottom:14px" },
       el("div", { class: "toolbar", style: "margin:0" },
         el("label", {}, `${t("colVerdict")}: `, vdSel),
-        el("label", {}, `${t("baseline")}: `, baseSel),
+        el("label", {}, `${t("baseline")}: `, baseIn, baseList),
         noteIn, saveBtn)),
+    pr ? el("details", { class: "card pad card-details", open: true, style: "margin-bottom:14px" },
+      el("summary", {}, `${t("prereg")} (${pr.file})`), md(pr.text)) : null,
     el("div", { class: "grid2" },
       el("div", { class: "card pad" }, el("h2", { style: "margin-top:0" }, t("colRun")), kv([
         [t("started"), (m.started_at || "").replace("T", " ")],
@@ -260,12 +475,8 @@ function tabOverview(run, body, gen, isLive) {
         [t("host"), [m.host, m.platform, m.pid ? `pid ${m.pid}` : null].filter(Boolean).join(" · ")],
         [t("packages"), Object.entries(m.packages || {}).map(([k, v]) => `${k} ${v}`).join(", ") || "—"],
       ])),
-      sumCard));
-  const pr = run.preregistration;
-  body.append(
-    el("h2", {}, pr ? `${t("prereg")} (${pr.file})` : t("prereg")),
-    el("div", { class: "card pad" }, pr ? md(pr.text) : el("div", { class: "empty" }, t("noPrereg"))),
-  );
+      sumCard),
+    pr ? null : el("div", { class: "card pad", style: "margin-top:14px" }, el("div", { class: "empty" }, t("noPrereg"))));
 
   if (run.status === "running") {
     setLivePoll(async () => {
@@ -273,41 +484,48 @@ function tabOverview(run, body, gen, isLive) {
       try {
         const fresh = await api(`/api/run/${encodeURIComponent(run.run_id)}`);
         if (gen !== state.navGen) return;
+        hdr.live(true);
         if (fresh.status !== "running") { clearLivePoll(); route(); }
-      } catch {}
+      } catch { hdr.live(false); }
     }, 3000);
   }
 }
 
 function tabParams(run, body) {
   const flat = flatten(run.config);
+  const entries = Object.entries(flat);
   const q = el("input", { type: "search", placeholder: t("filterParams"), style: "width:260px" });
   const tbody = el("tbody");
   const render = () => {
     const f = q.value.toLowerCase();
-    tbody.replaceChildren(...Object.entries(flat).filter(([k]) => k.toLowerCase().includes(f))
-      .map(([k, v]) => el("tr", {}, el("td", { class: "mono" }, k), el("td", { class: "mono" }, fmt(v)))));
+    const rows = entries.filter(([k, v]) => `${k} ${fmt(v)}`.toLowerCase().includes(f));
+    tbody.replaceChildren(...(rows.length
+      ? rows.map(([k, v]) => el("tr", {}, el("td", { class: "mono" }, k), el("td", { class: "wrap mono" }, fmt(v))))
+      : [el("tr", {}, el("td", { colspan: 2, class: "empty" }, entries.length ? t("noMatch") : t("noParams")))]));
   };
   q.oninput = render; render();
   body.append(
-    el("div", { class: "toolbar" }, q, el("span", { class: "sub", style: "margin:0" }, t("nParams", Object.keys(flat).length))),
+    el("div", { class: "toolbar" }, q, el("span", { class: "sub", style: "margin:0" }, t("nParams", entries.length)),
+      el("button", { onclick: () => rbCopy(JSON.stringify(run.config, null, 2)) }, t("copyJson"))),
     el("div", { class: "card scroll" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, t("parameter")), el("th", {}, t("value")))), tbody)),
   );
 }
 
 // Metrics: rows from metrics.jsonl -> filters, pivot heatmap (last/max/min), step curves, raw table + live polling.
-async function tabMetrics(run, body, gen, isLive) {
+async function tabMetrics(run, body, gen, isLive, hdr) {
   let rows = await api(`/api/run/${encodeURIComponent(run.run_id)}/metrics`);
   if (gen !== state.navGen) return;
   const rootBox = el("div");
   body.append(rootBox);
 
-  let st = null;
+  let st = null, redraw = null, lastSig = "", curDims = [];
+  const sigOf = () => JSON.stringify([[...new Set(rows.flatMap(Object.keys))].sort(),
+    curDims.map((d) => [...new Set(rows.map((r) => r[d]).filter((v) => v !== undefined))].sort(cmp))]);
   function rebuild() {
     if (!rows.length) return rootBox.replaceChildren(el("div", { class: "empty" }, t("noMetrics")));
     const cols = [...new Set(rows.flatMap(Object.keys))].filter((c) => c !== "_t");
     const uniq = (c) => [...new Set(rows.map((r) => r[c]).filter((v) => v !== undefined))];
-    const isNum = (c) => rows.every((r) => r[c] === undefined || typeof r[c] === "number");
+    const isNum = (c) => rows.every((r) => r[c] === undefined || r[c] === null || typeof r[c] === "number");
     const stepKey = ["step", "epoch", "global_step"].find((k) => cols.includes(k));
     // Dimensions: explicit meta.dims + logged context_keys (fixes float hyperparams like lr=0.003!).
     const explicitDims = new Set([
@@ -324,6 +542,7 @@ async function tabMetrics(run, body, gen, isLive) {
       return u.length <= 12 && u.length < rows.length && u.every(Number.isInteger);
     });
     const metrics = cols.filter((c) => isNum(c) && !dims.includes(c));
+    curDims = dims;
     const key = `pivot:${run.meta.experiment}`;
     const saved = sget(key, {});
     const pick = (want, pool, fallback) => (pool.includes(want) ? want : fallback);
@@ -334,10 +553,12 @@ async function tabMetrics(run, body, gen, isLive) {
         rows: (saved.rows || dims.filter((d) => d !== "seed" && d !== colDim)).filter((d) => dims.includes(d)),
         value: pick(saved.value, metrics, metrics.find((m) => /roc_auc|acc|ap$/.test(m)) || metrics[0]),
         agg: ["last", "max", "min"].includes(saved.agg) ? saved.agg : "last",
-        filters: {},
+        filters: {}, known: {}, sortCol: null, sortAsc: true, lower: undefined, logY: false,
       };
     } else {
+      const pv = st.value;
       st.value = pick(st.value, metrics, metrics[0]);
+      if (st.value !== pv) st.lower = undefined;
       st.col = pick(st.col, dims, dims[0]);
       st.rows = st.rows.filter((d) => dims.includes(d) && d !== st.col);
     }
@@ -346,20 +567,25 @@ async function tabMetrics(run, body, gen, isLive) {
     const filterBox = el("div", { class: "controls" });
     for (const d of dims) {
       const vals = uniq(d).sort(cmp);
-      if (!st.filters[d]) st.filters[d] = new Set(vals.map(String));
-      else for (const v of vals) if (!st.filters[d].has(String(v)) && st.filters[d].size === 0) st.filters[d].add(String(v));
-      filterBox.append(el("label", {}, d, el("div", { class: "chips" }, ...vals.map((v) => {
-        const on = st.filters[d].has(String(v));
-        const c = el("span", { class: "chip" + (on ? " on" : ""), role: "switch", tabindex: "0", "aria-checked": String(on) }, fmt(v));
-        const toggle = () => {
-          const s = st.filters[d], k = String(v);
-          s.has(k) ? s.delete(k) : s.add(k);
-          c.classList.toggle("on", s.has(k)); c.setAttribute("aria-checked", String(s.has(k))); draw();
-        };
-        c.onclick = toggle;
+      const keys = vals.map(String);
+      if (!st.filters[d]) { st.filters[d] = new Set(keys); st.known[d] = new Set(keys); }
+      else for (const k of keys) if (!st.known[d].has(k)) { st.known[d].add(k); st.filters[d].add(k); } // new values start enabled
+      const chips = [];
+      const sync = () => { for (const [c, k] of chips) { const on = st.filters[d].has(k); c.classList.toggle("on", on); c.setAttribute("aria-checked", String(on)); } draw(); };
+      const only = (k) => { st.filters[d] = new Set([k]); sync(); };
+      for (const v of vals) {
+        const k = String(v), on = st.filters[d].has(k);
+        const c = el("span", { class: "chip" + (on ? " on" : ""), role: "switch", tabindex: "0", "aria-checked": String(on), title: "Alt+click / double-click: only" }, fmt(v));
+        const toggle = () => { st.filters[d].has(k) ? st.filters[d].delete(k) : st.filters[d].add(k); sync(); };
+        c.onclick = (e) => (e.altKey ? only(k) : toggle());
+        c.ondblclick = () => only(k);
         c.onkeydown = (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); } };
-        return c;
-      }))));
+        chips.push([c, k]);
+      }
+      filterBox.append(el("label", {}, d,
+        el("button", { class: "btn-sm", onclick: () => { st.filters[d] = new Set(keys); sync(); } }, t("all")),
+        el("button", { class: "btn-sm", onclick: () => { st.filters[d] = new Set(); sync(); } }, t("noneBtn")),
+        el("div", { class: "chips" }, ...chips.map(([c]) => c))));
     }
     const filtered = () => rows.filter((r) => dims.every((d) => r[d] === undefined || st.filters[d].has(String(r[d]))));
 
@@ -369,15 +595,30 @@ async function tabMetrics(run, body, gen, isLive) {
       s.onchange = () => onch(multiple ? [...s.selectedOptions].map((o) => o.value) : s.value);
       return s;
     };
+    const rowChips = el("div", { class: "chips" });
+    const renderRowChips = () => rowChips.replaceChildren(...dims.map((d) => {
+      const dis = d === st.col, on = !dis && st.rows.includes(d);
+      const c = el("span", { class: "chip" + (on ? " on" : ""), role: "switch", tabindex: "0", "aria-checked": String(on), "aria-disabled": String(dis),
+        style: dis ? "opacity:.4;cursor:not-allowed" : "" }, d);
+      const toggle = () => { if (dis) return; st.rows = dims.filter((x) => (x === d ? !on : st.rows.includes(x))); persist(); renderRowChips(); draw(); };
+      c.onclick = toggle;
+      c.onkeydown = (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); } };
+      return c;
+    }));
+    renderRowChips();
+    const lower = () => st.lower ?? rbLower(st.value);
+    const dirBtn = el("button", { class: "btn-sm", onclick: () => { st.lower = !lower(); dirBtn.textContent = lower() ? t("lowerBetter") : t("higherBetter"); draw(); } },
+      lower() ? t("lowerBetter") : t("higherBetter"));
     const pivotBox = el("div"), chartBox = el("div"), tableBox = el("div");
     const controls = el("div", { class: "controls" },
-      el("label", {}, t("value"), sel(metrics, st.value, (v) => { st.value = v; persist(); draw(); })),
-      dims.length ? el("label", {}, t("columns"), sel(dims, st.col, (v) => { st.col = v; st.rows = st.rows.filter((r) => r !== v); persist(); draw(); })) : null,
-      dims.length ? el("label", {}, t("rowsMulti"), sel(dims, st.rows, (v) => { st.rows = v.filter((x) => x !== st.col); persist(); draw(); }, true)) : null,
+      el("label", {}, t("value"), sel(metrics, st.value, (v) => { st.value = v; st.lower = undefined; dirBtn.textContent = lower() ? t("lowerBetter") : t("higherBetter"); persist(); draw(); })),
+      dims.length ? el("label", {}, t("columns"), sel(dims, st.col, (v) => { st.col = v; st.rows = st.rows.filter((r) => r !== v); persist(); renderRowChips(); draw(); })) : null,
+      dims.length ? el("label", {}, t("rowsMulti"), rowChips) : null,
+      dims.length ? dirBtn : null,
       stepKey ? el("label", {}, t("stepAgg"), sel(["last", "max", "min"], st.agg, (v) => { st.agg = v; persist(); draw(); }, false, (o) => t("agg_" + o))) : null);
 
     function pivotRows(data) {
-      const withVal = data.filter((r) => typeof r[st.value] === "number");
+      const withVal = data.filter((r) => Number.isFinite(r[st.value]));
       if (!stepKey) return { rows: withVal, aggTag: "" };
       const noStep = withVal.filter((r) => r[stepKey] === undefined);
       if (noStep.length && st.agg === "last") return { rows: noStep, aggTag: "" };
@@ -402,7 +643,7 @@ async function tabMetrics(run, body, gen, isLive) {
       const colVals = [...new Set(data.map((r) => r[st.col]))].sort(cmp);
       const groups = new Map();
       for (const r of data) {
-        if (typeof r[st.value] !== "number") continue;
+        if (!Number.isFinite(r[st.value])) continue;
         const k = rk(r);
         if (!groups.has(k)) groups.set(k, { rowVals: st.rows.map((d) => r[d]), cells: new Map() });
         const g = groups.get(k).cells, c = String(r[st.col]);
@@ -431,8 +672,11 @@ async function tabMetrics(run, body, gen, isLive) {
           return el("tr", {}, ...g.rowVals.map((v) => el("td", { class: "mono" }, fmt(v))), ...colVals.map((c) => {
             const xs = g.cells.get(String(c));
             if (!xs) return el("td", { class: "num" }, "—");
-            const s = stats(xs), col = rampColor(hi > lo ? (s.m - lo) / (hi - lo) : 0.5);
-            const td = el("td", { class: "heat", tabindex: "0", style: `background:${col.bg};color:${col.fg}` }, s.m.toFixed(3));
+            const s = stats(xs);
+            let tt = hi > lo ? (s.m - lo) / (hi - lo) : 0.5;
+            if (lower()) tt = 1 - tt;
+            const col = rampColor(tt);
+            const td = el("td", { class: "heat" + (hi > lo && s.m === (lower() ? lo : hi) ? " best-cell" : ""), tabindex: "0", style: `background:${col.bg};color:${col.fg}` }, s.m.toFixed(3));
             const tipNodes = () => [el("div", { class: "v" }, `${s.m.toFixed(4)} ± ${s.sd.toFixed(4)}`),
               el("div", { class: "l" }, t("meanStd", st.value, s.n)),
               el("div", { class: "l" }, [...st.rows.map((d, i) => `${d}=${fmt(g.rowVals[i])}`), `${st.col}=${fmt(c)}`].join(", "))];
@@ -447,7 +691,7 @@ async function tabMetrics(run, body, gen, isLive) {
       pivotBox.replaceChildren(
         el("h2", {}, t("pivotTitle", st.value) + aggTag),
         el("div", { class: "card scroll" }, table),
-        el("div", { class: "legend-ramp" }, el("span", {}, fmt(lo)), el("span", { class: "bar", style: `background:linear-gradient(90deg,${c0},${c1})` }), el("span", {}, fmt(hi)),
+        el("div", { class: "legend-ramp" }, el("span", {}, fmt(lower() ? hi : lo)), el("span", { class: "bar", style: `background:linear-gradient(90deg,${c0},${c1})` }), el("span", {}, fmt(lower() ? lo : hi)),
           el("span", {}, t("hoverHint"))),
       );
     }
@@ -456,7 +700,7 @@ async function tabMetrics(run, body, gen, isLive) {
       if (!stepKey || !st.value) return chartBox.replaceChildren();
       const series = new Map(), labels = new Map();
       for (const r of data) {
-        if (typeof r[st.value] !== "number" || typeof r[stepKey] !== "number") continue;
+        if (!Number.isFinite(r[st.value]) || !Number.isFinite(r[stepKey])) continue;
         const k = st.rows.map((d) => `${d}=${fmt(r[d])}`).join(", ") || st.value;
         const key = JSON.stringify(st.rows.map((d) => r[d] ?? null));
         if (!labels.has(key)) labels.set(key, k);
@@ -474,20 +718,25 @@ async function tabMetrics(run, body, gen, isLive) {
       const pts = names.flatMap((n) => series.get(n));
       const x0 = Math.min(...pts.map((p) => p[0])), x1 = Math.max(...pts.map((p) => p[0]));
       const y0 = Math.min(...pts.map((p) => p[1])), y1 = Math.max(...pts.map((p) => p[1]));
+      const log = st.logY && y0 > 0;
+      const f = log ? Math.log10 : (v) => v;
+      let ya = f(y0), yb = f(y1);
+      const pad = (yb - ya) * 0.05 || Math.abs(ya) * 0.05 || 1;
+      ya -= pad; yb += pad;
       const sx = (x) => L + (x1 > x0 ? (x - x0) / (x1 - x0) : 0.5) * (W - L - R);
-      const sy = (y) => T + (1 - (y1 > y0 ? (y - y0) / (y1 - y0) : 0.5)) * (H - T - B);
+      const sy = (y) => T + (1 - (f(y) - ya) / (yb - ya)) * (H - T - B);
       const NS = "http://www.w3.org/2000/svg";
       const s = (tag, attrs) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
       const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${st.value} vs ${stepKey}` });
       const grid = s("g", { class: "grid" }), axis = s("g", { class: "axis" });
       for (let i = 0; i <= 4; i++) {
-        const v = y0 + (y1 - y0) * i / 4, y = sy(v);
+        const e = ya + (yb - ya) * i / 4, v = log ? 10 ** e : e, y = sy(v);
         grid.append(s("line", { x1: L, x2: W - R, y1: y, y2: y }));
         const tx = s("text", { x: L - 6, y: y + 4, "text-anchor": "end" }); tx.textContent = fmt(v); axis.append(tx);
       }
-      for (let i = 0; i <= 4; i++) {
-        const v = x0 + (x1 - x0) * i / 4; const tx = s("text", { x: sx(v), y: H - 8, "text-anchor": "middle" });
-        tx.textContent = fmt(Math.round(v)); axis.append(tx);
+      for (const v of x1 > x0 ? [0, 1, 2, 3, 4].map((i) => x0 + (x1 - x0) * i / 4) : [x0]) {
+        const tx = s("text", { x: sx(v), y: H - 8, "text-anchor": "middle" });
+        tx.textContent = fmt(v); axis.append(tx);
       }
       svg.append(grid, axis);
       names.forEach((n, i) => {
@@ -512,55 +761,82 @@ async function tabMetrics(run, body, gen, isLive) {
       });
       hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
       svg.append(hit);
-      chartBox.replaceChildren(el("h2", {}, t("byStep", st.value, stepKey)), el("div", { class: "card pad chart" }, svg,
+      const logCb = el("input", { type: "checkbox" });
+      logCb.checked = !!st.logY; logCb.onchange = () => { st.logY = logCb.checked; draw(); };
+      chartBox.replaceChildren(el("h2", {}, t("byStep", st.value, stepKey)),
+        y0 > 0 ? el("label", { style: "font-size:12px" }, logCb, ` ${t("logScale")}`) : null, el("div", { class: "card pad chart" }, svg,
         names.length > 1 ? el("div", { class: "legend" }, ...names.map((n, i) => el("span", {}, el("i", { style: `background:var(--series-${i + 1})` }), labels.get(n)))) : null,
         series.size > 8 ? el("div", { class: "sub" }, t("firstSeries", series.size)) : null));
     }
 
     function drawTable(data) {
-      let sortCol = null, asc = true;
+      const prevTop = tableBox.querySelector(".scroll")?.scrollTop || 0;
       const box = el("div", { class: "card scroll" });
       const render = () => {
+        const { sortCol, sortAsc: asc } = st;
         const d = sortCol ? [...data].sort((a, b) => cmp(a[sortCol], b[sortCol]) * (asc ? 1 : -1)) : data;
         box.replaceChildren(el("table", {},
           el("thead", {}, el("tr", {}, ...cols.map((c) => el("th", {
             class: "sortable" + (metrics.includes(c) ? " num" : ""),
-            onclick: () => { asc = sortCol === c ? !asc : true; sortCol = c; render(); },
+            onclick: () => { st.sortAsc = st.sortCol === c ? !st.sortAsc : true; st.sortCol = c; render(); },
           }, c + (sortCol === c ? (asc ? " ▲" : " ▼") : ""))))),
           el("tbody", {}, ...d.slice(0, 2000).map((r) => el("tr", {}, ...cols.map((c) =>
             el("td", { class: metrics.includes(c) ? "num" : "mono" }, fmt(r[c]))))))));
       };
       render();
       tableBox.replaceChildren(el("h2", {}, t("rowsTitle", data.length)), box);
+      box.scrollTop = prevTop;
     }
 
     function draw() { const d = filtered(); drawPivot(d); drawChart(d); drawTable(d); }
     rootBox.replaceChildren(el("div", { class: "card pad" }, filterBox, controls), pivotBox, chartBox, tableBox);
+    redraw = draw;
     draw();
+    lastSig = sigOf();
   }
 
   rebuild();
   if (run.status === "running") {
     setLivePoll(async () => {
       if (!isLive() || gen !== state.navGen) return;
+      const ae = document.activeElement;
+      if (ae && ae.tagName === "SELECT" && rootBox.contains(ae)) return; // don't yank an open dropdown
       try {
         const inc = await api(`/api/run/${encodeURIComponent(run.run_id)}/metrics?offset=${rows.length}`);
         if (gen !== state.navGen) return;
+        hdr.live(true);
         if (inc.rows && inc.rows.length) {
           rows = rows.concat(inc.rows);
-          rebuild();
+          // shortcut: dims/metric classification is only re-derived when columns or dim values change.
+          if (redraw && st && sigOf() === lastSig) redraw(); else rebuild();
         }
-      } catch {}
+      } catch { hdr.live(false); }
     }, 3000);
   }
 }
 
-async function tabLog(run, body, gen, isLive) {
+async function tabLog(run, body, gen, isLive, hdr) {
+  const MAX = 512 * 1024; // keep only the tail of a live log
   const autoScroll = el("input", { type: "checkbox", id: "log-as" });
   autoScroll.checked = true;
+  const filter = el("input", { type: "search", placeholder: t("filterLog"), style: "width:220px" });
   const pre = el("pre", { class: "raw", style: "max-height:72vh" });
   const wrap = el("div", { class: "card" }, pre);
-  body.append(el("div", { class: "toolbar" }, autoScroll, el("label", { for: "log-as" }, t("autoScroll"))), wrap);
+  let buf = "", head = "";
+  const full = () => head + buf;
+  const render = () => {
+    const f = filter.value.trim().toLowerCase();
+    pre.textContent = f ? full().split("\n").filter((l) => l.toLowerCase().includes(f)).join("\n") : full();
+    if (autoScroll.checked) pre.scrollTop = pre.scrollHeight;
+  };
+  filter.oninput = render;
+  pre.onscroll = () => { autoScroll.checked = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 12; };
+  const download = () => {
+    const a = el("a", { href: URL.createObjectURL(new Blob([full()], { type: "text/plain" })), download: "stdout.log" });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  body.append(el("div", { class: "toolbar" }, autoScroll, el("label", { for: "log-as" }, t("autoScroll")), filter,
+    el("button", { onclick: () => rbCopy(full()) }, t("copy")), el("button", { onclick: download }, t("download"))), wrap);
 
   let offset = null;
   const pull = async () => {
@@ -572,16 +848,17 @@ async function tabLog(run, body, gen, isLive) {
       return;
     }
     if (!pre.parentNode) wrap.replaceChildren(pre);
-    if (offset == null) pre.textContent = (r.truncated ? "… (truncated) …\n" : "") + r.text;
-    else if (r.text) pre.textContent += r.text;
+    if (offset == null) { head = r.truncated ? "… (truncated) …\n" : ""; buf = r.text; }
+    else if (r.text) buf += r.text;
+    if (buf.length > MAX) { buf = buf.slice(-MAX); head = "… (truncated) …\n"; }
     offset = r.offset;
-    if (autoScroll.checked) pre.scrollTop = pre.scrollHeight;
+    render();
   };
-  await pull();
+  try { await pull(); } catch (e) { wrap.replaceChildren(el("div", { class: "empty" }, e.message || String(e))); }
   if (run.status === "running") {
     setLivePoll(async () => {
       if (!isLive() || gen !== state.navGen) return;
-      try { await pull(); } catch {}
+      try { await pull(); hdr.live(true); } catch { hdr.live(false); }
     }, 2000);
   }
 }
@@ -589,20 +866,48 @@ async function tabLog(run, body, gen, isLive) {
 function tabReports(run, body) {
   const names = Object.keys(run.reports);
   if (!names.length) return body.append(el("div", { class: "empty" }, t("noReports")));
-  for (const n of names) body.append(el("h2", {}, n), el("div", { class: "card pad" }, md(run.reports[n])));
+  if (names.length === 1) return body.append(el("h2", {}, names[0]), el("div", { class: "card pad" }, md(run.reports[names[0]])));
+  const tabsBox = el("div", { class: "tabs" }), view = el("div", { class: "card pad" });
+  const show = (n) => {
+    for (const a of tabsBox.children) a.classList.toggle("active", a.textContent === n);
+    view.replaceChildren(md(run.reports[n]));
+  };
+  tabsBox.append(...names.map((n) => el("a", {
+    role: "tab", tabindex: "0", style: "cursor:pointer", onclick: () => show(n),
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(n); } },
+  }, n)));
+  body.append(tabsBox, view);
+  show(names[0]);
 }
 
 function tabFiles(run, body) {
-  const view = el("div");
+  const view = el("div", { class: "files-view" });
+  const rows = new Map();
   const open = async (f) => {
-    const r = await api(`/api/run/${encodeURIComponent(run.run_id)}/file/${f.split("/").map(encodeURIComponent).join("/")}`).catch(() => null);
-    view.replaceChildren(el("h2", {}, f), el("div", { class: "card" }, r ? el("pre", { class: "raw" }, r.text)
-      : el("div", { class: "empty" }, t("binaryFile"))));
+    for (const [name, tr] of rows) tr.classList.toggle("active", name === f);
+    let text = null, content;
+    try {
+      text = (await api(`/api/run/${encodeURIComponent(run.run_id)}/file/${f.split("/").map(encodeURIComponent).join("/")}`)).text;
+      content = el("pre", { class: "raw" }, text);
+    } catch (e) {
+      // 4xx = the server refused to show it (binary / missing); anything else is a real failure.
+      content = el("div", { class: "empty" }, /^4\d\d$/.test(e.message) ? t("binaryFile") : e.message || String(e));
+    }
+    view.replaceChildren(
+      el("div", { class: "toolbar" }, el("h2", { style: "margin:0;flex:1" }, f),
+        text != null ? el("button", { class: "btn-sm", onclick: () => rbCopy(text) }, t("copy")) : null,
+        el("button", { class: "btn-sm", onclick: () => { view.replaceChildren(); for (const tr of rows.values()) tr.classList.remove("active"); } }, t("close"))),
+      el("div", { class: "card" }, content));
   };
   const baseRel = run.dir_rel || (CFG.runs_rel ? `${CFG.runs_rel}/${run.run_id}` : null);
   const dataLink = (f) => DATA_RE.test(f) && baseRel
     ? el("a", { href: routeHref(`data/${encodeURIComponent(`${baseRel}/${f}`)}`), class: "tag" }, t("openInData"))
     : null;
-  body.append(el("div", { class: "card" }, el("table", {}, el("tbody", {}, ...run.files.map((f) =>
-    el("tr", {}, el("td", {}, el("a", { href: "javascript:void 0", class: "mono", onclick: () => open(f) }, f), " ", dataLink(f))))))), view);
+  for (const f of run.files) {
+    const sz = run.file_sizes?.[f];
+    rows.set(f, el("tr", {}, el("td", {}, el("button", { class: "link-btn mono", onclick: () => open(f) }, f), " ", dataLink(f)),
+      el("td", { class: "num" }, rbSize(sz))));
+  }
+  body.append(el("div", { class: "files-split" },
+    el("div", { class: "card files-list" }, el("table", {}, el("tbody", {}, ...rows.values()))), view));
 }
