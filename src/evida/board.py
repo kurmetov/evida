@@ -138,6 +138,7 @@ class Board:
         self._reg_map: dict[str, dict[str, Any]] = {}
         self._dir_cache: dict[str, tuple[tuple[int, int, int, int], dict[str, Any]]] = {}
         self._prereg_cache: dict[Path, tuple[tuple[int, int], str, list[str]]] = {}
+        self._doc_title_cache: dict[Path, tuple[tuple[int, int], str]] = {}
 
     # --- run discovery & indexing --------------------------------------------
     def _scan_run_dirs(self) -> dict[str, Path]:
@@ -354,6 +355,11 @@ class Board:
             if entry is not None:
                 out.append(entry)
         self._compute_deltas(out)
+        cited_ids: set[str] = set()
+        for f in self._prereg_files():
+            cited_ids.update(RUN_ID_RE.findall(self._parsed_doc(f)[0]))
+        for r in out:
+            r["has_prereg"] = r["run_id"] in cited_ids
 
         if experiment:
             out = [r for r in out if r.get("experiment") == experiment]
@@ -670,6 +676,7 @@ class Board:
         meta, summary = _read_json(d / "meta.json"), _read_json(d / "summary.json")
         files = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
         reports = {f: (d / f).read_text(errors="replace") for f in files if f.endswith(".md") and "/" not in f}
+        file_sizes = {f: (d / f).stat().st_size for f in files if (d / f).is_file()}
         delta: dict[str, float] = {}
         base_id = meta.get("baseline")
         if base_id:
@@ -682,6 +689,14 @@ class Board:
                     bv = base_f.get(k)
                     if _is_num(v) and _is_num(bv):
                         delta[k] = round(float(v) - float(bv), 6)
+        prereg = self.preregistration(run_id, meta.get("tags", {}), meta.get("experiment"))
+        prereg_doc_name = None
+        if prereg and self.cfg.docs:
+            try:
+                prereg_doc_name = (self.cfg.project / prereg["file"]).resolve().relative_to(
+                    self.cfg.docs.resolve()).with_suffix("").as_posix()
+            except ValueError:
+                pass
         return {
             "run_id": run_id,
             "dir_rel": self._rel(d),
@@ -692,8 +707,10 @@ class Board:
             "status": self._status(d, meta, summary),
             "has_log": (d / "stdout.log").is_file(),
             "files": files,
+            "file_sizes": file_sizes,
             "reports": reports,
-            "preregistration": self.preregistration(run_id, meta.get("tags", {}), meta.get("experiment")),
+            "preregistration": prereg,
+            "prereg_doc_name": prereg_doc_name,
         }
 
     def metrics(self, run_id: str, offset: int | None = None, tail: int | None = None) -> list[dict] | dict[str, Any] | None:
@@ -944,6 +961,45 @@ class Board:
                     return {"file": str(f.relative_to(self.cfg.project)), "text": text}
         return None
 
+    def _doc_title(self, p: Path, default: str) -> str:
+        """First `# ` heading; cached by (mtime_ns, size) so docs() doesn't reread every file."""
+        st = p.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        with self._lock:
+            c = self._doc_title_cache.get(p)
+            if c and c[0] == sig:
+                return c[1]
+        text = p.read_text(errors="replace")
+        title = next((l.lstrip("# ").strip() for l in text.splitlines() if l.startswith("# ")), default)
+        with self._lock:
+            self._doc_title_cache[p] = (sig, title)
+        return title
+
+    def prereg_registry(self) -> list[dict[str, Any]]:
+        """Every prereg file with the runs it cites (found) and mentions (missing)."""
+        by_id = {r["run_id"]: r for r in self.runs()}
+        docs_root = self.cfg.docs.resolve() if self.cfg.docs else None
+        out = []
+        for f in self._prereg_files():
+            doc_name = None
+            if docs_root:
+                try:
+                    doc_name = f.resolve().relative_to(docs_root).with_suffix("").as_posix()
+                except ValueError:
+                    pass
+            text, _ = self._parsed_doc(f)
+            title = next((l.lstrip("# ").strip() for l in text.splitlines() if l.startswith("# ")), f.stem)
+            cited, missing = [], []
+            for rid in dict.fromkeys(RUN_ID_RE.findall(text)):
+                r = by_id.get(rid)
+                if r:
+                    cited.append({k: r.get(k) for k in ("run_id", "experiment", "status", "verdict", "started_at")})
+                else:
+                    missing.append(rid)
+            out.append({"file": self._rel(f) or f.name, "doc_name": doc_name, "title": title,
+                        "cited_runs": cited, "missing_runs": missing})
+        return out
+
     def docs(self) -> list[dict[str, str]]:
         if not self.cfg.docs:
             return []
@@ -971,8 +1027,7 @@ class Board:
 
         out = []
         for name in ordered:
-            text = by_name[name].read_text(errors="replace")
-            title = next((l.lstrip("# ").strip() for l in text.splitlines() if l.startswith("# ")), Path(name).name)
+            title = self._doc_title(by_name[name], Path(name).name)
             group = name.rsplit("/", 1)[0] if "/" in name else ""
             out.append({"name": name, "title": title, "group": group})
         return out

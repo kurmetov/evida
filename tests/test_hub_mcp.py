@@ -184,3 +184,64 @@ def test_mcp_stdio_protocol_and_tools(two_projects):
 
     # Unknown project returns clean MCP tool error (isError: true).
     assert resps[8]["result"]["isError"] is True
+
+
+def test_hub_overview_remove_search_totals_and_smart_metric(two_projects, tmp_path):
+    _, reg, pa, pb, r_a, r_b, _ = two_projects
+    hub = Hub(config_path=reg)
+    ov = hub.overview()
+    exp = {(e["project"], e["experiment"]): e for e in ov["experiments"]}
+    lora = exp[("llm_detect", "lora_sweep")]
+    assert lora["best_run_id"] == r_a and lora["has_prereg"] and lora["ok"] == 1
+    assert ov["experiments"][0]["running"] > 0  # running experiments first
+    d = next(d for d in ov["docs"] if d["name"] == "experiments/E1_lora")
+    assert d["is_prereg"] and d["cited_runs"] == 1 and d["cited_statuses"] == {"ok": 1}
+
+    # search totals are not truncated by the limit
+    s = hub.search("", limit=1)
+    assert len(s["runs"]) == 1 and s["total_runs"] == 3
+
+    # card extras + smart primary metric (junk skipped, loss minimised)
+    cards = {c["slug"]: c for c in hub.projects()}
+    assert cards["vision_cls"]["partial"] == 0 and cards["vision_cls"]["n_experiments"] == 2
+    pc = tmp_path / "workspace" / "metrics_proj"
+    with Run("m", {}, root=pc / "runs", repo=pc) as r1:
+        r1.finish({"elapsed_s": 1.0, "loss": 0.9})
+    with Run("m", {}, root=pc / "runs", repo=pc) as r2:
+        r2.finish({"elapsed_s": 2.0, "loss": 0.3})
+    register_project(pc, reg)
+    h2 = Hub(config_path=reg)
+    card = next(c for c in h2.projects() if c["slug"] == "metrics_proj")
+    assert card["primary_metric"] == "loss" and card["best_value"] == pytest.approx(0.3)
+    assert card["best_run_id"] == r2.run_id
+
+    # remove_project: registry entries go, unknown ones report False
+    assert h2.remove_project("metrics_proj") is True
+    assert "metrics_proj" not in h2.slugs()
+    assert h2.remove_project("nope") is False
+
+
+def test_hub_http_overview_and_remove(two_projects):
+    _, reg, pa, pb, *_ = two_projects
+    server = make_hub_server(Hub(config_path=reg), port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def req(path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(base + path, data=data, method="POST" if body is not None else "GET",
+                                   headers={"X-Evida": "1", "Content-Type": "application/json"})
+        with urllib.request.urlopen(r) as resp:
+            return json.loads(resp.read())
+
+    try:
+        assert {e["project"] for e in req("/api/hub/overview")["experiments"]} == {"llm_detect", "vision_cls"}
+        assert req("/p/llm_detect/api/prereg")[0]["cited_runs"]
+        assert req("/api/hub/projects/remove", {"path": str(pb)}) == {"removed": True}
+        assert [c["slug"] for c in req("/api/hub/projects")] == ["llm_detect"]
+        with pytest.raises(urllib.error.HTTPError) as e:
+            req("/api/hub/projects/remove", {"path": str(pb)})
+        assert e.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()

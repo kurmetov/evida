@@ -1,35 +1,84 @@
 "use strict";
 
 // ---------- Docs (supports nested folders like docs/experiments/E1.md) ----------
-async function pageDocs(name, gen) {
-  state.docs = await api("/api/docs");
-  if (gen !== state.navGen) return;
-  name = name || state.docs[0]?.name;
-  const groups = new Map();
-  for (const d of state.docs) {
-    const g = d.group || "";
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(d);
-  }
-  const sideNodes = [];
-  for (const [g, docs] of groups) {
-    sideNodes.push(el("h4", {}, g || t("navDocs")));
-    for (const d of docs) {
-      const href = routeHref(`docs/${d.name.split("/").map(encodeURIComponent).join("/")}`);
-      sideNodes.push(el("a", { href, class: d.name === name ? "active" : "" }, el("span", {}, d.title)));
+const RUN_ID_RE = /\b\d{8}-\d{6}_[\w.-]+\b/g;
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+const docHref = (name) => routeHref(`docs/${name.split("/").map(encodeURIComponent).join("/")}`);
+
+// Turn known run ids in rendered markdown into links with a status badge (skips text already inside <a>).
+function linkRunIds(root, byId) {
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement.closest("a") && n.nodeValue.search(RUN_ID_RE) >= 0) nodes.push(n);
+  for (const n of nodes) {
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of n.nodeValue.matchAll(RUN_ID_RE)) {
+      const r = byId.get(m[0]);
+      if (!r) continue;
+      frag.append(n.nodeValue.slice(last, m.index),
+        el("a", { href: routeHref(`run/${encodeURIComponent(m[0])}`), class: "mono doc-link-run" }, m[0]), " ", statusBadge(r.status));
+      last = m.index + m[0].length;
     }
+    if (!last) continue;
+    frag.append(n.nodeValue.slice(last));
+    n.replaceWith(frag);
   }
-  setSide(...(sideNodes.length ? sideNodes : [el("h4", {}, t("navDocs"))]));
+}
+
+async function pageDocs(name, gen) {
+  if (!state.docs.length || (name && !state.docs.some((d) => d.name === name))) {
+    state.docs = await api("/api/docs");
+    if (gen !== state.navGen) return;
+  }
+  name = name || state.docs[0]?.name;
+  const filterIn = el("input", { type: "search", class: "side-filter", placeholder: t("filterSidebar"), value: state.sideFilter });
+  const list = el("div");
+  const renderList = () => {
+    const q = state.sideFilter.trim().toLowerCase();
+    const groups = new Map();
+    for (const d of state.docs) {
+      if (q && !d.title.toLowerCase().includes(q) && !d.name.toLowerCase().includes(q)) continue;
+      const g = d.group || "";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(d);
+    }
+    const nodes = [];
+    for (const [g, docs] of groups) {
+      nodes.push(el("h4", {}, g ? g.split("/").pop().replace(/[_-]+/g, " ") : t("navDocs")));
+      for (const d of docs) nodes.push(el("a", { href: docHref(d.name), class: d.name === name ? "active" : "" }, el("span", {}, d.title)));
+    }
+    list.replaceChildren(...(nodes.length ? nodes : [el("div", { class: "empty" }, t("noMatch"))]));
+  };
+  filterIn.oninput = () => { state.sideFilter = filterIn.value; renderList(); };
+  renderList();
+  setSide(filterIn, list);
   if (!name) return setMain(el("div", { class: "empty" }, t("noDocs")));
   const d = await api(`/api/doc/${name.split("/").map(encodeURIComponent).join("/")}`);
   if (gen !== state.navGen) return;
-  setMain(el("div", { class: "sub mono" }, d.path), el("div", { class: "card pad" }, md(d.text)));
+  state.currentDoc = d.name;
+  if (!state.runs.length) { try { await loadRuns(); } catch {} if (gen !== state.navGen) return; }
+  const byId = new Map(state.runs.map((r) => [r.run_id, r]));
+  const mentioned = [...new Set(d.text.match(RUN_ID_RE) || [])].filter((id) => byId.has(id));
+  const counts = {};
+  for (const id of mentioned) counts[byId.get(id).status] = (counts[byId.get(id).status] || 0) + 1;
+  const title = state.docs.find((x) => x.name === d.name)?.title;
+  const body = md(d.text.replace(/^\s*#\s+.*\n?/, ""), d.name);
+  linkRunIds(body, byId);
+  setMain(
+    el("h1", {}, title || d.name),
+    el("div", { class: "sub mono" }, d.path),
+    mentioned.length ? el("div", { class: "toolbar" }, el("span", { class: "sub", style: "margin:0" }, `${t("runsInDoc")}: ${mentioned.length}`),
+      ...Object.entries(counts).map(([st, n]) => el("span", {}, statusBadge(st), ` ${n}`))) : null,
+    el("div", { class: "card pad" }, body),
+  );
 }
 
 let loadedProjectSlug = null;
 
 function applyProjectHeader() {
   document.documentElement.lang = CFG.lang;
+  $("#lang-btn").textContent = CFG.lang.toUpperCase();
   const nav = $("#project-nav");
   if (state.hubMode && !state.projectSlug) {
     document.title = "evida · Hub";
@@ -56,31 +105,49 @@ function applyProjectHeader() {
   else { $("#sync").hidden = true; }
 }
 
+// Saved UI language beats both the Hub's and the project's configured one.
+const langPref = () => { try { const l = localStorage.getItem("lang"); return l === "en" || l === "ru" ? l : null; } catch { return null; } };
+let HUB_CFG = null;
+let lastRouteKey = null;
+
+// Returns false when the project is unknown (already redirected to the Hub).
 async function ensureProjectLoaded(slug, gen) {
-  if (!state.hubMode) return;
-  state.projectSlug = slug;
-  if (!state.hubProjects.length) {
+  if (!state.hubMode) return true;
+  if (!state.hubProjects.some((p) => p.slug === slug)) {
     state.hubProjects = await api("/api/hub/projects");
-    if (gen !== state.navGen) return;
+    if (gen !== state.navGen) return false;
   }
+  if (!state.hubProjects.some((p) => p.slug === slug)) {
+    state.projectSlug = null;
+    showToast(`${t("hubNotFound")}: ${slug}`, 5000);
+    location.hash = "#/hub";
+    return false;
+  }
+  state.projectSlug = slug;
   refreshProjectSwitcher();
   if (loadedProjectSlug !== slug) {
-    CFG = { ...CFG, ...(await api("/api/config")) };
-    if (gen !== state.navGen) return;
+    state.datasets = null; state.docs = []; state.runs = [];
+    state.sideFilter = ""; state.dataFilter = ""; state.runsView = {};
+    CFG = { ...HUB_CFG, ...(await api("/api/config")) };
+    if (gen !== state.navGen) return false;
+    CFG.lang = langPref() || CFG.lang;
     loadedProjectSlug = slug;
-    state.runs = [];
-    state.docs = [];
     state.selected = new Set(sget("cmp", []));
   }
   applyProjectHeader();
+  return true;
 }
 
 // ---------- Router (with navigation generation guard & hub /p/<slug>/ routing) ----------
 async function route() {
   const gen = ++state.navGen;
+  const main = $("#main");
+  main.classList.add("busy");
   clearLivePoll();
   hideTip();
-  const rawParts = (location.hash.slice(2) || (state.hubMode ? "hub" : "runs")).split("/").map(decodeURIComponent);
+  const key = location.hash.split("?")[0];
+  if (key !== lastRouteKey) { window.scrollTo(0, 0); lastRouteKey = key; }
+  const rawParts = (location.hash.slice(2).split("?")[0] || (state.hubMode ? "hub" : "runs")).split("/").map(safeDecode);
   let page = rawParts[0], rest = rawParts.slice(1);
 
   try {
@@ -89,25 +156,33 @@ async function route() {
         const slug = rest[0];
         page = rest[1] || "runs";
         rest = rest.slice(2);
-        await ensureProjectLoaded(slug, gen);
+        if (!(await ensureProjectLoaded(slug, gen))) return;
         if (gen !== state.navGen) return;
       } else {
         state.projectSlug = null;
         loadedProjectSlug = null;
+        CFG = { ...HUB_CFG, lang: langPref() || HUB_CFG.lang };
         applyProjectHeader();
-        return await pageHub(rest[0], gen);
+        return await pageHub(page === "hub" ? rest[0] : undefined, gen);
       }
     }
 
+    if (page !== "docs") state.currentDoc = null;
     document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === (page === "run" ? "runs" : page)));
-    if (page === "runs") await pageRuns(rest[0], gen);
+    if (page === "experiments") await pageExperiments(gen);
+    else if (page === "runs") await pageRuns(rest[0], gen);
     else if (page === "run") await pageRun(rest[0], rest[1] || "overview", gen);
     else if (page === "compare") await pageCompare(rest[0], gen);
     else if (page === "docs") await pageDocs(rest.filter(Boolean).join("/"), gen);
     else if (page === "data") await pageData(rest[0], rest[1], rest[2], gen);
     else await pageRuns(undefined, gen);
   } catch (e) {
-    if (gen === state.navGen) setMain(el("div", { class: "empty" }, `${t("error")}: ${e.message}`));
+    if (gen === state.navGen) {
+      setMain(el("div", { class: "empty" }, `${t("error")}: ${e.message}`, el("div", {},
+        el("a", { href: state.hubMode && !state.projectSlug ? "#/hub" : routeHref("runs") }, t("backToList")))));
+    }
+  } finally {
+    if (gen === state.navGen) main.classList.remove("busy");
   }
 }
 addEventListener("hashchange", route);
@@ -119,6 +194,14 @@ $("#theme").onclick = () => {
     : matchMedia("(prefers-color-scheme: dark)").matches;
   const next = dark ? "light" : "dark";
   setTheme(next); try { localStorage.setItem("theme", next); } catch {}
+  // CSS variables update on their own; only canvas / inline-coloured heatmaps need a redraw.
+  if ($(".heat, canvas")) route();
+};
+
+$("#lang-btn").onclick = () => {
+  CFG.lang = CFG.lang === "ru" ? "en" : "ru";
+  try { localStorage.setItem("lang", CFG.lang); } catch {}
+  applyProjectHeader();
   route();
 };
 
@@ -136,6 +219,8 @@ $("#sync").onclick = async () => {
 (async () => {
   try { CFG = { ...CFG, ...(await api("/api/config")) }; } catch {}
   state.hubMode = CFG.mode === "hub";
+  if (state.hubMode) HUB_CFG = { ...CFG };
+  CFG.lang = langPref() || CFG.lang;
   const urlTheme = new URLSearchParams(location.search).get("theme");
   if (urlTheme === "dark" || urlTheme === "light") setTheme(urlTheme);
   applyProjectHeader();

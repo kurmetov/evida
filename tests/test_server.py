@@ -244,3 +244,15 @@ def test_defaults_without_config(tmp_path):
     cfg = load(tmp_path)
     assert cfg.title == tmp_path.name and cfg.runs == tmp_path / "runs"
     assert cfg.docs is None and cfg.sync_command is None and cfg.lang == "en"
+
+
+def test_prereg_registry_has_prereg_file_sizes(client):
+    get, run_id, run2_id = client
+    reg = {p["file"]: p for p in get("/api/prereg")}
+    shipped = reg["docs/experiments/S1.3_shipped.md"]
+    assert shipped["doc_name"] == "experiments/S1.3_shipped" and shipped["title"] == "S1.3 · Shipped"
+    assert [c["run_id"] for c in shipped["cited_runs"]] == [run2_id] and shipped["missing_runs"] == []
+    assert all(r["has_prereg"] for r in get("/api/runs"))
+    run = get(f"/api/run/{run2_id}")
+    assert isinstance(run["files"], list) and run["file_sizes"]["summary.json"] > 0
+    assert run["prereg_doc_name"] in ("experiments", "experiments/S1.3_shipped")

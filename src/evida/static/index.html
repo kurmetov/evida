@@ -19,6 +19,7 @@
   </a>
   <select id="project-switch" hidden aria-label="project"></select>
   <nav id="project-nav">
+    <a href="#/experiments" data-nav="experiments" data-i18n="navExperiments">Experiments</a>
     <a href="#/runs" data-nav="runs" data-i18n="navRuns">Runs</a>
     <a href="#/compare" data-nav="compare" data-i18n="navCompare">Compare</a>
     <a href="#/data" data-nav="data" data-i18n="navData">Data</a>
@@ -26,12 +27,14 @@
   </nav>
   <div class="spacer"></div>
   <button id="sync" hidden></button>
+  <button id="lang-btn" aria-label="language" title="EN / RU">EN</button>
   <button id="theme" aria-label="theme">◐</button>
 </header>
 <div class="layout">
   <aside id="side"></aside>
   <main id="main"><div class="empty">…</div></main>
 </div>
+<div id="toasts" aria-live="polite"></div>
 <div id="tooltip"></div>
 <script src="/static/i18n.js"></script>
 <script src="/static/core.js"></script>

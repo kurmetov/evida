@@ -12,6 +12,7 @@ import json
 import os
 import re
 import threading
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,10 @@ from .tracking import _safe_segment
 
 SKIP_SCAN = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "runs", "data", "artifacts"}
 PROJECT_MARKERS = (CONFIG_NAME, "runboard.toml")
+# Metric-name heuristics for choosing a project's headline metric.
+_JUNK_METRIC = re.compile(r"(^|\.)(elapsed|duration|time|epoch|epochs|step|steps|seed|fold|n_\w+|\w+_count|count|size|n|peak_rss\w*)(_\w+)?$", re.I)
+_PREF_METRIC = re.compile(r"(acc|f1|auc|ap|score|map|bleu|rouge|r2|loss|err|mae|mse|rmse|ndcg|mrr)", re.I)
+_LOWER_BETTER = re.compile(r"(loss|err|error|mae|mse|rmse|perplex|wer|cer|latency)", re.I)
 
 
 def hub_config_path() -> Path:
@@ -129,6 +134,11 @@ def _discover_in_root(root: Path, max_depth: int = 2) -> list[Path]:
     return found
 
 
+def _pick_primary(metric_counts: dict[str, int]) -> str:
+    cands = {k: c for k, c in metric_counts.items() if not _JUNK_METRIC.search(k)} or metric_counts
+    return sorted(cands.items(), key=lambda kv: (-int(bool(_PREF_METRIC.search(kv[0]))), -kv[1], kv[0]))[0][0]
+
+
 def _snippet(text: str, needle: str, radius: int = 90) -> str:
     idx = text.lower().find(needle.lower())
     if idx < 0:
@@ -158,9 +168,14 @@ class Hub:
         self._boards: dict[str, Board] = {}
         self._slug_to_path: dict[str, Path] = {}
         self._path_to_slug: dict[Path, str] = {}
+        self._last_refresh = 0.0
         self.refresh()
 
-    def refresh(self) -> dict[str, Path]:
+    def refresh(self, force: bool = False) -> dict[str, Path]:
+        # Throttled: board()/slugs() call this per request, a full rescan every time is wasteful.
+        if not force and self._slug_to_path and time.monotonic() - self._last_refresh < 3.0:
+            return dict(self._slug_to_path)
+        self._last_refresh = time.monotonic()
         raw_paths: list[Path] = []
         if self._use_registry:
             reg = load_hub_registry(self._config_path)
@@ -225,11 +240,25 @@ class Hub:
             register_project(p, self._config_path)
         else:
             self._extra_projects.append(p)
-        self.refresh()
+        self.refresh(force=True)
         slug = self._path_to_slug[p]
         b = self.board(slug)
         assert b is not None
         return self._project_card(slug, b)
+
+    def remove_project(self, target: str) -> bool:
+        """Drop a project from the explicit registry / CLI list; scan-root discoveries can't be removed."""
+        removed = False
+        if self._use_registry:
+            removed = unregister_project(target, self._config_path)
+        resolved = Path(target).expanduser().resolve()
+        with self._lock:
+            kept = [p for p in self._extra_projects if p != resolved and p.name != target]
+            if len(kept) != len(self._extra_projects):
+                self._extra_projects = kept
+                removed = True
+        self.refresh(force=True)
+        return removed
 
     def _project_card(self, slug: str, b: Board) -> dict[str, Any]:
         runs = b.runs()
@@ -237,6 +266,7 @@ class Hub:
         ok = sum(1 for r in runs if r.get("status") == "ok")
         failed = sum(1 for r in runs if r.get("status") == "failed")
         incomplete = sum(1 for r in runs if r.get("status") == "incomplete")
+        partial = sum(1 for r in runs if r.get("status") == "partial")
         verdicts: dict[str, int] = {}
         exps: dict[str, int] = {}
         metric_counts: dict[str, int] = {}
@@ -253,10 +283,10 @@ class Hub:
 
         primary = next((c for c in b.cfg.summary_cols if c in metric_counts), None)
         if primary is None and metric_counts:
-            primary = sorted(metric_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+            primary = _pick_primary(metric_counts)
         best_val, best_id = None, None
         if primary:
-            top = b.best(primary, status="ok", n=1)
+            top = b.best(primary, status="ok", n=1, minimize=bool(_LOWER_BETTER.search(primary)))
             if top:
                 best_id = top[0]["run_id"]
                 best_val = flatten_dict(top[0].get("summary") or {}).get(primary)
@@ -273,6 +303,8 @@ class Hub:
             "ok": ok,
             "failed": failed,
             "incomplete": incomplete,
+            "partial": partial,
+            "n_experiments": len(exps),
             "verdicts": verdicts,
             "primary_metric": primary,
             "best_value": best_val,
@@ -287,12 +319,84 @@ class Hub:
         slugs = self.slugs()
         cards = []
         for slug in slugs:
-            b = self.board(slug)
-            if b is not None:
-                cards.append(self._project_card(slug, b))
+            try:
+                b = self.board(slug)
+                if b is not None:
+                    cards.append(self._project_card(slug, b))
+            except Exception as e:  # one broken project must not take down the whole Hub
+                cards.append({
+                    "slug": slug, "title": slug, "path": str(self._slug_to_path.get(slug, "")), "error": str(e),
+                    "total_runs": 0, "running": 0, "ok": 0, "failed": 0, "incomplete": 0, "partial": 0,
+                    "verdicts": {}, "experiments": [], "n_experiments": 0, "primary_metric": None,
+                    "best_value": None, "best_run_id": None, "last_activity": None, "latest_run_id": None,
+                    "latest_experiment": None,
+                })
         # Active running projects first, then most recently active.
         cards.sort(key=lambda c: (c["running"] > 0, c["last_activity"] or "", c["total_runs"]), reverse=True)
         return cards
+
+    def overview(self) -> dict[str, Any]:
+        """Cross-project experiment table and docs/prereg registry."""
+        experiments: list[dict[str, Any]] = []
+        docs: list[dict[str, Any]] = []
+        for slug in self.slugs():
+            try:
+                b = self.board(slug)
+                if b is None:
+                    continue
+                runs = b.runs()
+                prereg = {p["doc_name"]: p for p in b.prereg_registry() if p["doc_name"]}
+                doc_list = b.docs()
+            except Exception:
+                continue
+            title = b.cfg.title
+            groups: dict[str, list[dict[str, Any]]] = {}
+            for r in runs:
+                groups.setdefault(r.get("experiment") or "", []).append(r)
+            for exp, rs in groups.items():
+                n = lambda st: sum(1 for r in rs if r.get("status") == st)  # noqa: E731
+                verdicts: dict[str, int] = {}
+                metrics: dict[str, int] = {}
+                for r in rs:
+                    if r.get("verdict"):
+                        verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
+                    for k, v in flatten_dict(r.get("summary") or {}).items():
+                        if _is_num(v):
+                            metrics[k] = metrics.get(k, 0) + 1
+                primary = next((c for c in b.cfg.summary_cols if c in metrics), None) or (
+                    _pick_primary(metrics) if metrics else None)
+                best_val = best_id = None
+                if primary:
+                    ok = [r for r in rs if r.get("status") == "ok" and _is_num(flatten_dict(r.get("summary") or {}).get(primary))]
+                    if ok:
+                        pick = (min if _LOWER_BETTER.search(primary) else max)(
+                            ok, key=lambda r: flatten_dict(r["summary"])[primary])
+                        best_id, best_val = pick["run_id"], flatten_dict(pick["summary"])[primary]
+                experiments.append({
+                    "project": slug, "project_title": title, "experiment": exp, "runs": len(rs),
+                    "ok": n("ok"), "running": n("running"), "failed": n("failed"),
+                    "incomplete": n("incomplete"), "partial": n("partial"), "verdicts": verdicts,
+                    "primary_metric": primary, "best_value": best_val, "best_run_id": best_id,
+                    "last_activity": max((r.get("started_at") or "" for r in rs), default="") or None,
+                    "has_prereg": any(r.get("has_prereg") for r in rs),
+                })
+            for d in doc_list:
+                p = prereg.get(d["name"])
+                cited = p["cited_runs"] if p else []
+                statuses: dict[str, int] = {}
+                for c in cited:
+                    statuses[c["status"]] = statuses.get(c["status"], 0) + 1
+                try:
+                    path = str((b.cfg.docs / f"{d['name']}.md").relative_to(b.cfg.project))
+                except ValueError:
+                    path = f"{d['name']}.md"
+                docs.append({
+                    "project": slug, "project_title": title, "name": d["name"], "title": d["title"],
+                    "group": d["group"], "path": path, "is_prereg": p is not None,
+                    "cited_runs": len(cited), "cited_statuses": statuses,
+                })
+        experiments.sort(key=lambda e: (e["running"] > 0, e["last_activity"] or ""), reverse=True)
+        return {"experiments": experiments, "docs": docs}
 
     def search(
         self,
@@ -318,8 +422,6 @@ class Hub:
 
             matched_runs = b.runs(status=status, verdict=verdict, q=needle or None)
             for r in matched_runs:
-                if len(run_hits) >= limit:
-                    break
                 run_hits.append({
                     "project": slug,
                     "project_title": title,
@@ -334,10 +436,8 @@ class Hub:
                     "delta": r.get("delta", {}),
                 })
 
-            if low and b.cfg.docs and len(doc_hits) < limit:
+            if low and b.cfg.docs:
                 for d in b.docs():
-                    if len(doc_hits) >= limit:
-                        break
                     doc_obj = b.doc(d["name"])
                     if not doc_obj:
                         continue
@@ -357,14 +457,16 @@ class Hub:
             "query": needle,
             "projects": proj_hits,
             "runs": run_hits[:limit],
+            "total_runs": len(run_hits),
             "docs": doc_hits[:limit],
+            "total_docs": len(doc_hits),
         }
 
     def client_config(self) -> dict[str, Any]:
         return {
             "mode": "hub",
             "title": "evida",
-            "lang": "en",
+            "lang": os.environ.get("EVIDA_LANG") or "en",
             "has_docs": False,
             "sync_label": None,
             "runs": "",

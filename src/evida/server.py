@@ -118,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == ["compare"]:
             ids = [x.strip() for x in (q.get("ids") or "").split(",") if x.strip()]
             return b.compare(ids)
+        if route == ["prereg"]:
+            return b.prereg_registry()
         if route == ["provenance"]:
             return b.audit_provenance()
         if route == ["docs"]:
@@ -197,6 +199,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self.hub.client_config())
             if parts == ["api", "hub", "projects"]:
                 return self._json(self.hub.projects())
+            if parts == ["api", "hub", "overview"]:
+                return self._json(self.hub.overview())
             if parts == ["api", "hub", "search"]:
                 try:
                     lim = max(1, min(int(q.get("limit", 50)), 200))
@@ -232,6 +236,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(self.hub.add_project(raw_path.strip()))
                 except FileNotFoundError as e:
                     return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+            if parts == ["api", "hub", "projects", "remove"]:
+                body = self._read_json_body()
+                raw_path = body.get("path")
+                if not isinstance(raw_path, str) or not raw_path.strip():
+                    return self._json({"error": "path is required"}, HTTPStatus.BAD_REQUEST)
+                if not self.hub.remove_project(raw_path.strip()):
+                    return self._json(
+                        {"error": "project is not in explicit registry (may come from scan roots or CLI)"},
+                        HTTPStatus.BAD_REQUEST)
+                return self._json({"removed": True})
             if len(parts) >= 4 and parts[0] == "p" and parts[2] == "api" and SAFE_NAME.match(parts[1]):
                 b = self.hub.board(parts[1])
                 if b is None:
