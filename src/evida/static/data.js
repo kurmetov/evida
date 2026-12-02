@@ -3,14 +3,24 @@
 // ---------- Data (Preview, Columns, Hygiene Audit, Graph) ----------
 const DATA_RE = /\.(csv|tsv|tab|jsonl|ndjson|json|parquet|pq|feather|arrow|ipc|npy|npz|graphml|gexf|gml|edgelist|edges|el|mtx)(\.gz)?$/i;
 const fmtBytes = (b) => b < 1024 ? `${b} B` : b < 1 << 20 ? `${(b / 1024).toFixed(1)} KB` : b < 1 << 30 ? `${(b / (1 << 20)).toFixed(1)} MB` : `${(b / (1 << 30)).toFixed(2)} GB`;
-const qs = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 const dataHref = (path, tab, member) => routeHref(`data/${encodeURIComponent(path)}/${tab || ""}${member ? "/" + encodeURIComponent(member) : ""}`);
 
+async function getDatasets() {
+  if (state.datasets === null || state.datasets === undefined) state.datasets = await api("/api/datasets");
+  return state.datasets;
+}
+
 async function sideDatasets(active, gen) {
-  const list = await api("/api/datasets");
+  const list = await getDatasets();
   if (gen !== state.navGen) return list;
-  const q = el("input", { type: "search", placeholder: t("dataFilter"), style: "width:100%;margin:0 0 8px" });
-  const box = el("div");
+  const side = $("#side"), existing = $("#data-side-list");
+  if (side.dataset.mode === "data" && existing) { // keep input, filter and scroll: only move the highlight
+    existing.querySelectorAll("a").forEach((a) => a.classList.toggle("active", a.title === active));
+    return list;
+  }
+  const q = el("input", { type: "search", class: "side-filter", placeholder: t("dataFilter"), style: "width:100%;margin:0 0 8px" });
+  q.value = state.dataFilter || "";
+  const box = el("div", { id: "data-side-list" });
   const render = () => {
     const f = q.value.toLowerCase();
     box.replaceChildren(...list.filter((d) => d.path.toLowerCase().includes(f)).map((d) =>
@@ -18,17 +28,36 @@ async function sideDatasets(active, gen) {
         el("span", { style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, d.path),
         el("span", { class: "count" }, d.kind === "unsafe" ? "⚠" : d.format))));
   };
-  q.oninput = render; render();
+  q.oninput = () => { state.dataFilter = q.value; render(); };
+  render();
   setSide(el("h4", {}, t("navData")), q, box);
+  side.dataset.mode = "data";
   return list;
+}
+
+function dataLanding(list) {
+  if (!list.length) return el("div", { class: "empty" }, t("noDatasets"));
+  const q = el("input", { type: "search", placeholder: t("dataFilter") });
+  const tbody = el("tbody");
+  const render = () => {
+    const f = q.value.toLowerCase();
+    const rows = list.filter((d) => d.path.toLowerCase().includes(f));
+    tbody.replaceChildren(...(rows.length ? rows.map((d) => el("tr", {},
+      el("td", { class: "mono" }, el("a", { href: dataHref(d.path) }, d.path)),
+      el("td", {}, d.format), el("td", {}, d.kind === "unsafe" ? "⚠ " + d.kind : d.kind),
+      el("td", { class: "num" }, d.size != null ? fmtBytes(d.size) : "—"))) : [el("tr", {}, el("td", { colspan: 4, class: "empty" }, t("noMatch")))]));
+  };
+  q.oninput = render; render();
+  return el("div", {}, el("div", { class: "toolbar" }, q, el("span", { class: "sub", style: "margin:0" }, t("dataPick", list.length))),
+    el("div", { class: "card scroll" }, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, t("navData")), el("th", {}, t("colFormat")), el("th", {}, t("colKind")), el("th", { class: "num" }, t("colSize")))), tbody)));
 }
 
 async function pageData(path, tab, member, gen) {
   const list = await sideDatasets(path, gen);
   if (gen !== state.navGen) return;
   if (!path) {
-    return setMain(el("h1", {}, t("navData")),
-      list.length ? el("div", { class: "sub" }, t("dataPick", list.length)) : el("div", { class: "empty" }, t("noDatasets")));
+    return setMain(el("h1", {}, t("navData")), dataLanding(list));
   }
   setMain(el("div", { class: "empty" }, "…"));
   const info = await api(`/api/dataset?${qs({ path, member })}`);
@@ -61,27 +90,49 @@ async function pageData(path, tab, member, gen) {
 }
 
 function dataPreview(info, path, member, body) {
-  const limit = 50;
-  let offset = 0;
+  let limit = 50, offset = 0, reqSeq = 0, rowsNow = [];
   const box = el("div"), nav = el("div", { class: "toolbar" });
-  const types = Object.fromEntries(info.columns.map((c) => [c, info.stats[c]?.type]));
+  const types = Object.fromEntries(info.columns.map((c) => [c, info.stats?.[c]?.type]));
+  const filt = el("input", { type: "search", placeholder: t("filterPage") });
+  const sizeSel = el("select", {}, ...[25, 50, 100, 200].map((n) => { const o = el("option", { value: n }, n); o.selected = n === limit; return o; }));
+  const jump = el("input", { type: "number", min: 0, placeholder: t("goToRow"), style: "width:110px" });
+  sizeSel.onchange = () => { limit = +sizeSel.value; go(offset - (offset % limit)); };
+  jump.onkeydown = (e) => { if (e.key === "Enter" && jump.value !== "") go(Math.max(0, Math.floor(+jump.value))); };
+  filt.oninput = () => draw(rowsNow);
   const draw = (rows) => {
-    box.replaceChildren(el("div", { class: "card scroll" }, el("table", {},
+    rowsNow = rows;
+    const f = filt.value.toLowerCase();
+    const shown = rows.map((r, i) => [r, i]).filter(([r]) => !f || r.some((v) => String(fmt(v)).toLowerCase().includes(f)));
+    const cellFor = (c, v) => {
+      if (["int", "float"].includes(types[c])) return el("td", { class: "num" }, fmt(v));
+      const s = String(fmt(v));
+      const td = el("td", { class: "clip mono", title: s }, s);
+      td.onclick = () => td.classList.toggle("expanded");
+      return td;
+    };
+    box.replaceChildren(el("div", { class: "card scroll table-wrap" }, el("table", {},
       el("thead", {}, el("tr", {}, el("th", { class: "num" }, "#"), ...info.columns.map((c) =>
         el("th", { class: ["int", "float"].includes(types[c]) ? "num" : "" }, c, " ", el("span", { class: "tag" }, types[c] || "?"))))),
-      el("tbody", {}, ...rows.map((r, i) => el("tr", {}, el("td", { class: "num", style: "color:var(--text-muted)" }, offset + i),
-        ...info.columns.map((c, j) => el("td", { class: ["int", "float"].includes(types[c]) ? "num" : "mono" }, fmt(r[j])))))))));
+      el("tbody", {}, ...shown.map(([r, i]) => el("tr", {}, el("td", { class: "num", style: "color:var(--text-muted)" }, offset + i),
+        ...info.columns.map((c, j) => cellFor(c, r[j]))))))));
     const total = info.total_rows;
     nav.replaceChildren(
       el("button", { disabled: offset === 0, onclick: () => go(Math.max(0, offset - limit)) }, "←"),
       el("span", { class: "sub", style: "margin:0" }, t("rowsRange", offset, offset + rows.length, total, info.total_exact)),
-      el("button", { disabled: rows.length < limit || (total != null && offset + limit >= total), onclick: () => go(offset + limit) }, "→"));
+      el("button", { disabled: rows.length < limit || (total != null && offset + limit >= total), onclick: () => go(offset + limit) }, "→"),
+      el("label", { class: "sub", style: "margin:0" }, t("perPage"), " ", sizeSel), jump, filt);
   };
   const go = async (o) => {
+    const my = ++reqSeq;
     offset = o;
-    const r = o === 0 ? { rows: info.preview } : await api(`/api/dataset/rows?${qs({ path, member, offset, limit })}`);
-    if (r.error) return box.replaceChildren(el("div", { class: "card pad" }, r.error));
-    draw(r.rows);
+    try {
+      const r = o === 0 && limit === 50 ? { rows: info.preview } : await api(`/api/dataset/rows?${qs({ path, member, offset, limit })}`);
+      if (my !== reqSeq) return;
+      if (r.error) return box.replaceChildren(el("div", { class: "card pad" }, r.error));
+      draw(r.rows);
+    } catch (e) {
+      if (my === reqSeq) box.replaceChildren(el("div", { class: "card pad" }, statusBadge("failed"), " ", `${t("error")}: ${e.message}`));
+    }
   };
   body.append(nav, box);
   go(0);
@@ -90,7 +141,7 @@ function dataPreview(info, path, member, body) {
 function miniHist(counts, lo, hi) {
   const NS = "http://www.w3.org/2000/svg", W = 220, H = 48, n = counts.length, max = Math.max(...counts, 1);
   const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("width", W); svg.setAttribute("height", H);
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("style", "width:100%;height:auto;max-width:260px");
   const bw = W / n;
   counts.forEach((c, i) => {
     const h = c ? Math.max(2, (c / max) * (H - 2)) : 0;
@@ -99,7 +150,7 @@ function miniHist(counts, lo, hi) {
     const a = lo + (hi - lo) * i / n, b = lo + (hi - lo) * (i + 1) / n;
     const hit = document.createElementNS(NS, "rect");
     Object.entries({ x: i * bw, y: 0, width: bw, height: H, fill: "transparent" }).forEach(([k, v]) => hit.setAttribute(k, v));
-    hit.addEventListener("pointermove", (e) => showTip(e, [el("div", { class: "v" }, String(c)), el("div", { class: "l" }, `[${fmt(a)}, ${fmt(b)})`)]));
+    hit.addEventListener("pointermove", (e) => showTip(e, [el("div", { class: "v" }, String(c)), el("div", { class: "l" }, i === n - 1 ? `[${fmt(a)}, ${fmt(b)}]` : `[${fmt(a)}, ${fmt(b)})`)]));
     hit.addEventListener("pointerleave", hideTip);
     svg.append(r, hit);
   });
@@ -118,13 +169,14 @@ function dataColumns(info, body) {
   const n = info.rows_scanned;
   body.append(el("div", { class: "sub" }, t("rowsScanned", n)),
     el("div", { class: "grid2" }, ...info.columns.map((c) => {
-      const s = info.stats[c];
-      const miss = n ? (100 * s.missing / n).toFixed(1) : "0";
+      const s = info.stats?.[c] || {};
+      const miss = n && s.missing != null ? (100 * s.missing / n).toFixed(1) : "0";
       const kv = [[t("count"), s.count], [t("missing"), `${s.missing} (${miss}%)`], [t("unique"), s.unique_capped ? `≥ ${s.unique}` : s.unique]];
       if (s.mean !== undefined) kv.push([t("min"), fmt(s.min)], [t("mean"), fmt(s.mean)], [t("median"), fmt(s.median)], [t("max"), fmt(s.max)], [t("std"), fmt(s.std)]);
       return el("div", { class: "card pad" },
-        el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" },
-          el("b", { class: "mono" }, c), el("span", { class: "tag" }, s.type)),
+        el("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px" },
+          el("b", { class: "mono", style: "overflow:hidden;text-overflow:ellipsis;min-width:0", title: c }, c), el("span", { class: "tag" }, s.type || "?")),
+        s.count === 0 ? el("div", { class: "sub", style: "margin:0 0 6px" }, t("allMissing")) : null,
         el("dl", { class: "kv", style: "font-size:13px" }, ...kv.flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: "mono" }, String(v))])),
         s.hist ? el("div", { style: "margin-top:10px" }, miniHist(s.hist.counts, s.hist.lo, s.hist.hi)) : null,
         s.top ? el("div", { style: "margin-top:10px" }, topBars(s.top)) : null);
@@ -133,18 +185,34 @@ function dataColumns(info, body) {
 
 // ---------- Dataset Hygiene / Audit tab ----------
 async function dataAudit(info, path, member, list, body, gen) {
-  const mkSel = (opts) => el("select", {}, el("option", { value: "" }, "auto"), ...opts.map((c) => el("option", { value: c }, c)));
+  const mkSel = (opts) => el("select", {}, el("option", { value: "" }, t("auto")), ...opts.map((c) => el("option", { value: c }, c)));
   const textSel = mkSel(info.columns);
   const labelSel = mkSel(info.columns);
   const others = list.filter((d) => d.path !== path && d.kind !== "unsafe" && d.kind !== "graph");
   const cmpSel = el("select", {}, el("option", { value: "" }, t("none")), ...others.map((d) => el("option", { value: d.path }, d.path)));
   const out = el("div");
 
+  const hint = el("div", { class: "sub", style: "margin:8px 0 0;display:none" }, t("auditStale"));
+  let reqSeq = 0, ran = false;
+  const btn = el("button", { class: "primary" }, t("runAudit"));
+  [textSel, labelSel, cmpSel].forEach((s) => { s.onchange = () => { if (ran) hint.style.display = ""; }; });
   const run = async () => {
+    const my = ++reqSeq;
+    btn.disabled = true; hint.style.display = "none";
     out.replaceChildren(el("div", { class: "empty" }, t("loading")));
-    const r = await api(`/api/dataset/audit?${qs({ path, member, compare: cmpSel.value, text_col: textSel.value, label_col: labelSel.value })}`);
-    if (gen !== state.navGen) return;
-    if (r.error) return out.replaceChildren(el("div", { class: "card pad" }, statusBadge("failed"), " ", r.error));
+    try {
+      const r = await api(`/api/dataset/audit?${qs({ path, member, compare: cmpSel.value, text_col: textSel.value, label_col: labelSel.value })}`);
+      if (gen !== state.navGen || my !== reqSeq) return;
+      ran = true;
+      if (r.error) return out.replaceChildren(el("div", { class: "card pad" }, statusBadge("failed"), " ", r.error));
+      drawAudit(r);
+    } catch (e) {
+      if (gen === state.navGen && my === reqSeq) out.replaceChildren(el("div", { class: "card pad" }, statusBadge("failed"), " ", `${t("error")}: ${e.message}`));
+    } finally {
+      if (my === reqSeq) btn.disabled = false;
+    }
+  };
+  const drawAudit = (r) => {
     if (!textSel.value && r.text_col) textSel.value = r.text_col;
     if (!labelSel.value && r.label_col) labelSel.value = r.label_col;
 
@@ -174,7 +242,7 @@ async function dataAudit(info, path, member, list, body, gen) {
           el("thead", {}, el("tr", {}, el("th", {}, r.text_col), el("th", {}, r.label_col), el("th", { class: "num" }, t("count")))),
           el("tbody", {}, ...d.conflict_samples.map((c) => el("tr", {},
             el("td", { class: "mono", style: "white-space:normal;max-width:460px" }, c.text),
-            el("td", { class: "mono" }, Object.entries(c.labels).map(([k, v]) => `${k}: ${v}`).join(", ")),
+            el("td", { class: "mono wrap" }, Object.entries(c.labels).map(([k, v]) => `${k}: ${v}`).join(", ")),
             el("td", { class: "num" }, String(c.count))))))),
       );
     }
@@ -184,7 +252,7 @@ async function dataAudit(info, path, member, list, body, gen) {
       nodes.push(
         el("h2", {}, t("hygieneTitle")),
         el("div", { class: "card scroll", style: "margin-bottom:12px" }, el("table", {},
-          el("thead", {}, el("tr", {}, el("th", {}, "Column"), el("th", { class: "num" }, "Bidi"), el("th", { class: "num" }, "Invisible/Ctrl"),
+          el("thead", {}, el("tr", {}, el("th", {}, t("auditCol")), el("th", { class: "num" }, "Bidi"), el("th", { class: "num" }, "Invisible/Ctrl"),
             el("th", { class: "num" }, "U+FFFD"), el("th", { class: "num" }, "Special tokens"), el("th", { class: "num" }, "Whitespace"))),
           el("tbody", {}, ...byCol.map(([col, c]) => el("tr", {},
             el("td", { class: "mono" }, col),
@@ -195,7 +263,7 @@ async function dataAudit(info, path, member, list, body, gen) {
     }
     if (r.hygiene.samples && r.hygiene.samples.length) {
       nodes.push(el("div", { class: "card scroll" }, el("table", {},
-        el("thead", {}, el("tr", {}, el("th", { class: "num" }, "Row"), el("th", {}, "Column"), el("th", {}, "Flags"), el("th", {}, "Snippet"))),
+        el("thead", {}, el("tr", {}, el("th", { class: "num" }, "Row"), el("th", {}, t("auditCol")), el("th", {}, "Flags"), el("th", {}, "Snippet"))),
         el("tbody", {}, ...r.hygiene.samples.map((s) => el("tr", {},
           el("td", { class: "num" }, String(s.row)),
           el("td", { class: "mono" }, s.column),
@@ -209,16 +277,16 @@ async function dataAudit(info, path, member, list, body, gen) {
         el("h2", {}, `${t("compareTitle")}: ${r.compare_path}`),
         el("div", { class: "card pad", style: "margin-bottom:12px" },
           el("dl", { class: "kv" },
-            el("dt", {}, "Rows (B)"), el("dd", { class: "mono" }, String(cmpD.rows_b)),
-            el("dt", {}, "Exact row overlap"), el("dd", { class: "mono" }, cmpD.exact_row_overlap == null ? "—" : String(cmpD.exact_row_overlap)),
+            el("dt", {}, t("auditRowsB")), el("dd", { class: "mono" }, String(cmpD.rows_b)),
+            el("dt", {}, t("auditExactOverlap")), el("dd", { class: "mono" }, cmpD.exact_row_overlap == null ? "—" : String(cmpD.exact_row_overlap)),
             ...(cmpD.text_overlap ? [
               el("dt", {}, t("textOverlap")),
               el("dd", { class: "mono" }, `${cmpD.text_overlap.count} (${cmpD.text_overlap.pct_of_b}% of B)`),
             ] : []),
-            ...(cmpD.only_a.length ? [el("dt", {}, "Only in A"), el("dd", { class: "mono" }, cmpD.only_a.join(", "))] : []),
-            ...(cmpD.only_b.length ? [el("dt", {}, "Only in B"), el("dd", { class: "mono" }, cmpD.only_b.join(", "))] : []))),
+            ...(cmpD.only_a.length ? [el("dt", {}, t("auditOnlyA")), el("dd", { class: "mono wrap" }, cmpD.only_a.join(", "))] : []),
+            ...(cmpD.only_b.length ? [el("dt", {}, t("auditOnlyB")), el("dd", { class: "mono wrap" }, cmpD.only_b.join(", "))] : []))),
         el("div", { class: "card scroll" }, el("table", {},
-          el("thead", {}, el("tr", {}, el("th", {}, "Column"), el("th", {}, "Type"), el("th", { class: "num" }, "TVD"), el("th", {}, "Shift details"), el("th", { class: "num" }, "Miss A → B"))),
+          el("thead", {}, el("tr", {}, el("th", {}, t("auditCol")), el("th", {}, "Type"), el("th", { class: "num" }, "TVD"), el("th", {}, "Shift details"), el("th", { class: "num" }, "Miss A → B"))),
           el("tbody", {}, ...Object.entries(cmpD.columns || {}).map(([col, c]) => {
             const detail = c.kind === "numeric"
               ? `mean ${fmt(c.mean_a)} → ${fmt(c.mean_b)} (Δ ${fmt(c.mean_diff)}), OOR ${c.out_of_range_pct}%`
@@ -236,13 +304,15 @@ async function dataAudit(info, path, member, list, body, gen) {
     out.replaceChildren(...nodes);
   };
 
+  btn.onclick = run;
   body.append(
     el("div", { class: "card pad", style: "margin-bottom:12px" },
       el("div", { class: "controls", style: "margin:0" },
         el("label", {}, t("textCol"), textSel),
         el("label", {}, t("labelCol"), labelSel),
         el("label", {}, t("compareWith"), cmpSel),
-        el("button", { class: "primary", onclick: run }, t("runAudit")))),
+        btn),
+      hint),
     out,
   );
   run();
@@ -282,8 +352,12 @@ function forceLayout(n, edges, W, H) {
   return P;
 }
 
+// Query params (?node=…&color=…) belong to the dataset the page was first opened on; other datasets ignore them.
+let graphQueryPath = null;
+
 async function dataGraph(path, member, body, gen) {
-  const st = sget(`graph:${path}`, {}), u = new URLSearchParams(location.search);
+  if (graphQueryPath === null) graphQueryPath = [...new URLSearchParams(location.search).keys()].some((k) => k !== "theme") ? path : "";
+  const st = sget(`graph:${path}`, {}), u = new URLSearchParams(path === graphQueryPath ? location.search : "");
   const ctl = {
     node: u.get("node") || "", hops: +u.get("hops") || 2, max: +u.get("max_nodes") || 200,
     color: u.get("color") ?? st.color ?? "", nodes: u.get("nodes") ?? st.nodes ?? "", nodeId: u.get("node_id") ?? st.nodeId ?? "",
@@ -295,14 +369,14 @@ async function dataGraph(path, member, body, gen) {
   const maxSel = el("select", {}, ...[50, 100, 200, 400].map((h) => { const o = el("option", { value: h }, h); o.selected = h === ctl.max; return o; }));
   const colorSel = el("select");
   const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
-  const siblings = (await api("/api/datasets")).filter((d) => d.path !== path && d.path.startsWith(dir) && !d.path.slice(dir.length).includes("/") && d.kind !== "unsafe" && d.kind !== "graph");
+  const siblings = (await getDatasets()).filter((d) => d.path !== path && d.path.startsWith(dir) && !d.path.slice(dir.length).includes("/") && d.kind !== "unsafe" && d.kind !== "graph");
   if (gen !== state.navGen) return;
   const nodesSel = el("select", {}, el("option", { value: "" }, t("none")), ...siblings.map((d) => { const o = el("option", { value: d.path }, d.path.slice(dir.length)); o.selected = d.path === ctl.nodes; return o; }));
   const idSel = el("select");
   const fillIds = async () => {
     idSel.replaceChildren();
     if (!nodesSel.value) return;
-    const r = await api(`/api/dataset/columns?${qs({ path: nodesSel.value })}`).catch(() => ({ columns: [] }));
+    const r = await api(`/api/dataset/columns?${qs({ path: nodesSel.value })}`).catch((e) => { showToast(el("div", {}, statusBadge("failed"), " ", `${t("error")}: ${e.message}`)); return { columns: [] }; });
     const cols = r.columns || [];
     const guess = cols.includes(ctl.nodeId) ? ctl.nodeId : cols.find((c) => /(^|_)id$/i.test(c)) || cols[0];
     idSel.append(...cols.map((c) => { const o = el("option", { value: c }, c); o.selected = c === guess; return o; }));
@@ -321,14 +395,31 @@ async function dataGraph(path, member, body, gen) {
   nodeIn.onkeydown = (e) => { if (e.key === "Enter") load(); };
   hopsSel.onchange = maxSel.onchange = () => load();
 
-  let data = null;
-  async function load(center) {
-    if (center !== undefined) nodeIn.value = center;
-    viewBox.replaceChildren(el("div", { class: "empty" }, t("loading")));
-    data = await api(`/api/graph?${qs({ path, member, node: nodeIn.value.trim(), hops: hopsSel.value, max_nodes: maxSel.value, nodes: nodesSel.value, node_id: nodesSel.value ? idSel.value : "" })}`);
-    if (gen !== state.navGen) return;
+  let data = null, reqSeq = 0, ro = null;
+  const trail = [];
+  const backBtn = el("button", { style: "display:none", onclick: () => { const prev = trail.pop(); load(prev, false); } }, `← ${t("graphBack")}`);
+  body.querySelector(".controls").append(backBtn);
+  async function load(center, push = true) {
+    const my = ++reqSeq;
+    if (center !== undefined) {
+      if (push && data && data.sample && data.sample.center !== center) trail.push(data.sample.center);
+      nodeIn.value = center;
+    }
+    backBtn.style.display = trail.length ? "" : "none";
+    // keep the old canvas (dimmed) so the page does not collapse and scroll does not jump
+    if (viewBox.firstChild) { viewBox.style.minHeight = `${viewBox.offsetHeight}px`; viewBox.style.opacity = "0.55"; }
+    else viewBox.replaceChildren(el("div", { class: "empty" }, t("loading")));
+    let d;
+    try {
+      d = await api(`/api/graph?${qs({ path, member, node: nodeIn.value.trim(), hops: hopsSel.value, max_nodes: maxSel.value, nodes: nodesSel.value, node_id: nodesSel.value ? idSel.value : "" })}`);
+    } catch (e) {
+      d = { error: `${t("error")}: ${e.message}` };
+    }
+    if (gen !== state.navGen || my !== reqSeq) return;
+    viewBox.style.minHeight = ""; viewBox.style.opacity = "";
+    if (d.error) { summaryBox.replaceChildren(); return viewBox.replaceChildren(el("div", { class: "card pad" }, statusBadge("failed"), " ", d.error)); }
+    data = d;
     save();
-    if (data.error) { summaryBox.replaceChildren(); return viewBox.replaceChildren(el("div", { class: "empty" }, data.error)); }
     drawSummary(data.summary); drawHist(data.summary.degree_hist);
     const attrs = ["", "hop", ...data.summary.attributes];
     if (!attrs.includes(ctl.color)) ctl.color = "";
@@ -403,21 +494,37 @@ async function dataGraph(path, member, body, gen) {
       }
     }
     const wrap = el("div", { style: "position:relative" });
-    const canvas = el("canvas", { style: "width:100%;height:560px;display:block;border-radius:8px;background:var(--surface-2);cursor:pointer" });
-    wrap.append(canvas);
+    const canvas = el("canvas", { role: "img", "aria-label": t("egoTitle", smp.center, nodes.length, smp.edges.length), style: "width:100%;height:560px;display:block;border-radius:8px;background:var(--surface-2);cursor:pointer;touch-action:pan-y" });
+    const view = { k: 1, x: 0, y: 0 };
+    const zbtn = (label, title, fn) => el("button", { class: "btn-sm", title, onclick: fn }, label);
+    const zoomAt = (f) => { const cx = W / 2, cy = H / 2, k = Math.min(8, Math.max(0.25, view.k * f)); view.x = cx - (cx - view.x) * k / view.k; view.y = cy - (cy - view.y) * k / view.k; view.k = k; render(); };
+    wrap.append(canvas, el("div", { style: "position:absolute;top:8px;right:8px;display:flex;gap:4px" },
+      zbtn("+", "+", () => zoomAt(1.25)), zbtn("−", "−", () => zoomAt(0.8)), zbtn("1:1", "1:1", () => { view.k = 1; view.x = view.y = 0; render(); })));
     viewBox.replaceChildren(...keep([
       el("div", { class: "sub", style: "margin:10px 0 8px" }, t("egoTitle", smp.center, nodes.length, smp.edges.length), smp.truncated ? ` · ${t("truncatedSample")}` : "", ` · ${t("clickHint")}`),
       wrap,
       legend.length ? el("div", { class: "legend" }, ...legend.map(([c, l]) => el("span", {}, el("i", { style: `background:${c};height:10px;width:10px;border-radius:50%` }), l))) : null,
     ]));
-    const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = 560;
+    const dpr = window.devicePixelRatio || 1, H = 560;
+    let W = canvas.clientWidth;
     canvas.width = W * dpr; canvas.height = H * dpr;
-    const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
+    const ctx = canvas.getContext("2d");
     const P = forceLayout(nodes.length, smp.edges, W, H);
+    if (ro) ro.disconnect();
+    ro = new ResizeObserver(() => {
+      if (gen !== state.navGen) return ro.disconnect();
+      const nw = canvas.clientWidth;
+      if (!nw || nw === W) return;
+      P.forEach((p) => { p[0] *= nw / W; }); W = nw; canvas.width = W * dpr; render();
+    });
+    ro.observe(wrap);
     const radius = nodes.map((nd) => Math.min(14, 3 + 1.6 * Math.log2(1 + nd.deg)));
     const byDeg = nodes.map((_, i) => i).sort((a, b) => nodes[b].deg - nodes[a].deg).slice(0, 8);
-    const render = (hover) => {
-      ctx.clearRect(0, 0, W, H);
+    let hoverNow = null;
+    const render = (hover = hoverNow) => {
+      hoverNow = hover;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+      ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.x, dpr * view.y);
       ctx.strokeStyle = cvar("--text-muted"); ctx.globalAlpha = smp.edges.length > 800 ? 0.18 : 0.35; ctx.lineWidth = 1;
       const arrows = smp.directed && smp.edges.length <= 600;
       for (const [a, b] of smp.edges) {
@@ -443,23 +550,44 @@ async function dataGraph(path, member, body, gen) {
     };
     render();
     const nearest = (e) => {
-      const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      const r = canvas.getBoundingClientRect(), x = (e.clientX - r.left - view.x) / view.k, y = (e.clientY - r.top - view.y) / view.k;
       let best = null, bd = Infinity;
-      P.forEach(([px, py], i) => { const d = Math.hypot(px - x, py - y); if (d < radius[i] + 8 && d < bd) { bd = d; best = i; } });
+      P.forEach(([px, py], i) => { const d = Math.hypot(px - x, py - y); if (d < radius[i] + 8 / view.k && d < bd) { bd = d; best = i; } });
       return best;
     };
-    canvas.onpointermove = (e) => {
-      const i = nearest(e);
-      render(i);
-      if (i == null) return hideTip();
+    const tipFor = (e, i) => {
       const nd = nodes[i];
       showTip(e, [el("div", { class: "v" }, nd.id),
         el("div", { class: "l" }, smp.directed ? `${t("degree")} ${nd.deg} (in ${nd.in}, out ${nd.out})` : `${t("degree")} ${nd.deg}`),
         el("div", { class: "l" }, `hop ${nd.hop}`),
         ...Object.entries(nd.attrs).slice(0, 10).map(([k, v]) => el("div", { class: "l" }, `${k}: ${fmt(v)}`))]);
     };
-    canvas.onpointerleave = () => { render(); hideTip(); };
-    canvas.onclick = (e) => { const i = nearest(e); if (i != null && i !== 0) { hideTip(); load(nodes[i].id); } };
+    // drag = pan; tap = select (touch: first tap shows the tooltip, second tap on the same node recenters)
+    let drag = null, tapped = null;
+    canvas.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; canvas.setPointerCapture(e.pointerId); };
+    canvas.onpointermove = (e) => {
+      if (drag) {
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; view.x = drag.vx + dx; view.y = drag.vy + dy; hideTip(); return render(); }
+      }
+      if (e.pointerType === "touch") return;
+      const i = nearest(e);
+      render(i);
+      if (i == null) return hideTip();
+      tipFor(e, i);
+    };
+    canvas.onpointerup = (e) => {
+      const moved = drag && drag.moved; drag = null;
+      if (moved) return;
+      const i = nearest(e);
+      if (e.pointerType === "touch") {
+        if (i == null) { tapped = null; render(null); return hideTip(); }
+        if (tapped !== i) { tapped = i; render(i); return tipFor(e, i); }
+      }
+      if (i != null && i !== 0) { hideTip(); load(nodes[i].id); }
+    };
+    canvas.onpointercancel = () => { drag = null; };
+    canvas.onpointerleave = () => { if (!drag) { render(null); hideTip(); } };
   }
 
   load();
